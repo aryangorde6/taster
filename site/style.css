@@ -53,6 +53,10 @@ nav a:hover { text-decoration: underline; }
 
 .hero { text-align: center; padding: 55px 0 68px; }
 #lid { display: block; width: 264px; max-width: 80%; margin: 0 auto 20px; }
+.hero:has(#output:not([hidden])) { padding-top: 32px; }
+.hero:has(#output:not([hidden])) h1 { font-size: 2rem; margin-bottom: 24px; }
+.hero:has(#output:not([hidden])) .lead { display: none; }
+.answer #lid { float: right; width: 138px; margin: 0 -8px 0 20px; }
 .brow { display: none; }
 #lid[data-mood="no"] .brow { display: block; }
 #lid[data-mood="no"] ellipse[cy="140"] { ry: 8px; }
@@ -146,7 +150,7 @@ footer strong { color: var(--ochre); }
   overflow-wrap: anywhere;
 }
 #output { text-align: left; margin-top: 32px; }
-.answer { padding: 24px 28px; }
+.answer { padding: 24px 28px; display: flow-root; }
 .overline { gap: 6px 18px; flex-wrap: wrap; color: var(--soft); font-size: .95rem; }
 #pin, .seconds { font-family: var(--mono); font-size: .91rem; }
 #verdict { margin: 12px 0 0; font-size: 1.8rem; }
@@ -177,7 +181,8 @@ dialog h2 { font-size: 2rem; }
 #close { font: 1.6rem system-ui; width: 40px; height: 40px; margin-right: -10px; }
 .choices { margin: 18px 0 14px; gap: 8px; }
 .choices button[aria-pressed="true"] { color: white; background: var(--plum); border-color: var(--plum); }
-#transcript { flex: 1; overflow-y: auto; overscroll-behavior: contain; scroll-padding: 12px; }
+#transcript { flex: 1; overflow-y: auto; overscroll-behavior: contain; scroll-padding: 12px; border-top: 1px solid var(--line); }
+#events li:first-child { border: none; }
 #transcript:focus-visible { outline-offset: -4px; }
 #events li { padding-block: 13px; }
 #outcome { padding: 20px 28px; background: #f7efdf; }
@@ -222,8 +227,13 @@ dialog h2 { font-size: 2rem; }
   .scores div, .scores div + div { display: flex; justify-content: space-between; gap: 12px; align-items: center; border: none; border-bottom: 1px solid var(--line); padding: 13px 0; }
   dt { font-size: 1rem; }
   dd { font-size: 1.45rem; margin: 0; white-space: nowrap; }
-  pre { padding: 18px; font-size: 1rem; }
+  pre { padding: 16px; font-size: .94rem; }
   .answer, #steps li, dialog header, #events li, .controls, #outcome { padding: 15px 17px; }
+  .hero:has(#output:not([hidden])) h1 { font-size: 1.55rem; margin-bottom: 19px; }
+  #output { margin-top: 21px; }
+  .answer #lid { width: 86px; margin: 0 -8px 4px 6px; }
+  #reason { clear: both; }
+  #cache { font-size: .8rem; }
   #verdict { font-size: 1.5rem; }
   #steps .step-title { flex-wrap: wrap; row-gap: 4px; }
   #steps .step-title span:not(.seconds) { order: 3; width: 100%; }

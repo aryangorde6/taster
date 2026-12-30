@@ -44,6 +44,10 @@ function duration(seconds) {
 function showStep(step) {
   const item = element("li", "");
   const [first, ...others] = step.findings;
+  item.dataset.summary = !step.ok ? "No answer" : {
+    PyPI: "Release not found", GitHub: "Needs review", Firecrawl: "Needs review",
+    OSV: step.findings.length === 1 ? "One advisory" : step.findings.length + " advisories"
+  }[step.source];
   const title = element("div", "", "step-title");
   title.append(link(step.source + " ↗", first.link), element("span", step.what), duration(step.seconds));
   item.append(title, element("p", first.text, first.level));
@@ -78,6 +82,12 @@ function showAnswer(answer) {
   };
   const [title, mood] = titles[answer.verdict];
   result(title, answer.headline, mood);
+  // Keep the source and timing, without repeating the whole reason below it.
+  for (const detail of steps.querySelectorAll("li > p")) {
+    if (detail.textContent === answer.headline) {
+      detail.textContent = detail.parentElement.dataset.summary || detail.textContent;
+    }
+  }
   if (answer.instead) {
     const {library, version, why, link: href} = answer.instead;
     const box = byId("instead");
@@ -97,10 +107,11 @@ async function run(value) {
   const timeout = setTimeout(() => controller.abort(), 25000);
   steps.replaceChildren();
   output.hidden = false;
+  output.querySelector(".answer").prepend(byId("lid"));
   byId("cache").hidden = byId("instead").hidden = true;
   byId("pin").textContent = value;
   result("Checking…", "Looking up the release on PyPI and asking three services through Produck.", "look");
-  output.scrollIntoView({block: "nearest"});
+  form.scrollIntoView({block: "nearest"});
   try {
     const response = await fetch("/api/check?" + new URLSearchParams({library: value}), {
       signal: controller.signal, headers: {Accept: "text/event-stream"}
@@ -158,6 +169,7 @@ input.addEventListener("input", () => {
   current?.abort();
   current = null;
   output.hidden = true;
+  byId("question").before(byId("lid"));
   announce.textContent = "";
   lid("calm");
 });
@@ -210,7 +222,7 @@ function reveal() {
   if (step.detail) row.append(element("p", step.detail, step.level || "details"));
   events.append(row);
   progress.textContent = "Step " + recording.index + " of " + recording.steps.length;
-  progress.setAttribute("aria-label", progress.textContent + ". " + step.what);
+  progress.append(element("span", ". " + step.what + ". " + (step.detail || ""), "sr"));
 }
 
 function complete() {
@@ -224,8 +236,8 @@ function complete() {
       element("p", "Taster refused the test package because it opened a decoy key file."));
   }
   outcome.hidden = false;
-  progress.removeAttribute("aria-label");
-  progress.textContent = outcome.firstChild.textContent;
+  progress.textContent = recording.steps.length + " steps complete";
+  progress.append(element("span", ". " + Array.from(outcome.children, node => node.textContent).join(". "), "sr"));
   finish.hidden = true;
   pause.textContent = "Replay";
   if (document.activeElement === finish || document.activeElement === document.body) pause.focus();
@@ -252,8 +264,10 @@ async function play(name) {
     ? "mistune==2.0.2 · Watch Taster check a newer release and rerun the project’s tests in real time."
     : "quackpad is a test package. These three findings are shown in order. No times were recorded.";
   events.replaceChildren();
-  outcome.hidden = pause.hidden = finish.hidden = true;
-  progress.removeAttribute("aria-label");
+  outcome.hidden = true;
+  pause.disabled = finish.disabled = true;
+  finish.hidden = false;
+  pause.textContent = "Pause";
   progress.textContent = "Loading…";
   try {
     const response = await fetch("/recorded/" + name + ".json");
@@ -263,8 +277,8 @@ async function play(name) {
       what: f.text, level: f.level, delay: 1.35
     }));
     run.remaining = run.steps[0].delay * 1000;
-    pause.textContent = "Pause";
-    pause.hidden = finish.hidden = false;
+    pause.disabled = finish.disabled = false;
+    if (document.activeElement === document.body) pause.focus();
     progress.textContent = "Starting trial…";
     schedule();
   } catch {
