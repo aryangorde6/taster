@@ -1,0 +1,189 @@
+{
+  "want": "mistune==2.0.2",
+  "project": "taster-demo",
+  "verdict": "add",
+  "headline": "mistune==3.4.0 went in on a clean machine and all 8 tests still pass",
+  "requirement": "mistune>=3.4.0",
+  "findings": [
+    {
+      "level": "note",
+      "source": "OSV",
+      "text": "mistune==3.4.0 has no known security hole",
+      "link": "https://osv.dev",
+      "package": "",
+      "fixed_in": ""
+    },
+    {
+      "level": "note",
+      "source": "GitHub",
+      "text": "mistune is looked after: last change 23 Oct 2026, 3,089 stars",
+      "link": "https://github.com/lepture/mistune",
+      "package": "mistune",
+      "fixed_in": ""
+    },
+    {
+      "level": "note",
+      "source": "Firecrawl",
+      "text": "mistune's own page doesn't say it was given up",
+      "link": "https://pypi.org/project/mistune/3.4.0/",
+      "package": "mistune",
+      "fixed_in": ""
+    },
+    {
+      "level": "note",
+      "source": "Clean machine",
+      "text": "Importing mistune opened no key files, used no network and started no programs",
+      "link": "",
+      "package": "",
+      "fixed_in": ""
+    }
+  ],
+  "packages": [
+    {
+      "name": "mistune",
+      "version": "3.4.0",
+      "replaces": "",
+      "links": [
+        "https://github.com/lepture/mistune",
+        "https://github.com/sponsors/lepture"
+      ]
+    }
+  ],
+  "skipped": [
+    "mistune==2.0.2 has a high security hole: Mistune: Path Traversal and XSS in Include directive. Fixed in 3.3.0"
+  ],
+  "tests_before": 8,
+  "tests_after": 8,
+  "events": [
+    {
+      "what": "Install the project on a clean machine",
+      "ok": true,
+      "seconds": 0.40600127000016073,
+      "detail": "kept from an earlier run today"
+    },
+    {
+      "what": "Run the project's tests as they are",
+      "ok": true,
+      "seconds": 1.3112182089998896,
+      "detail": ""
+    },
+    {
+      "what": "Work out what mistune==2.0.2 brings",
+      "ok": true,
+      "seconds": 2.6790860399996745,
+      "detail": ""
+    },
+    {
+      "what": "Look at how mistune is looked after (GitHub)",
+      "ok": true,
+      "seconds": 0.7759515719999399,
+      "detail": ""
+    },
+    {
+      "what": "Look up 1 package for known holes (OSV)",
+      "ok": true,
+      "seconds": 0.8375239859997237,
+      "detail": ""
+    },
+    {
+      "what": "Read mistune's own page (Firecrawl)",
+      "ok": true,
+      "seconds": 3.176782597000056,
+      "detail": ""
+    },
+    {
+      "what": "Work out what mistune>=3.3.4 brings",
+      "ok": true,
+      "seconds": 2.697072931000548,
+      "detail": ""
+    },
+    {
+      "what": "Look at how mistune is looked after (GitHub)",
+      "ok": true,
+      "seconds": 0.5229286949997913,
+      "detail": ""
+    },
+    {
+      "what": "Look up 1 package for known holes (OSV)",
+      "ok": true,
+      "seconds": 0.673717401000431,
+      "detail": ""
+    },
+    {
+      "what": "Read mistune's own page (Firecrawl)",
+      "ok": true,
+      "seconds": 2.966458180999325,
+      "detail": ""
+    },
+    {
+      "what": "Install mistune==3.4.0 with the network off",
+      "ok": true,
+      "seconds": 3.9538143939998918,
+      "detail": ""
+    },
+    {
+      "what": "Import it and watch what it reaches for",
+      "ok": true,
+      "seconds": 0.7644532949998393,
+      "detail": ""
+    },
+    {
+      "what": "Run the project's tests again",
+      "ok": true,
+      "seconds": 1.1504778879998412,
+      "detail": ""
+    }
+  ],
+  "calls": [
+    {
+      "tool": "search",
+      "service": "Produck",
+      "route": "find routes",
+      "status": 200,
+      "seconds": 2.6
+    },
+    {
+      "tool": "execute",
+      "service": "OSV",
+      "route": "osv:post:/v1/query",
+      "status": 200,
+      "seconds": 0.8
+    },
+    {
+      "tool": "execute",
+      "service": "GitHub",
+      "route": "github:get:/repos/{owner}/{repo}",
+      "status": 200,
+      "seconds": 0.8
+    },
+    {
+      "tool": "execute",
+      "service": "Firecrawl",
+      "route": "firecrawl:post:/scrape",
+      "status": 200,
+      "seconds": 3.2
+    },
+    {
+      "tool": "execute",
+      "service": "OSV",
+      "route": "osv:post:/v1/query",
+      "status": 200,
+      "seconds": 0.7
+    },
+    {
+      "tool": "execute",
+      "service": "GitHub",
+      "route": "github:get:/repos/{owner}/{repo}",
+      "status": 200,
+      "seconds": 0.5
+    },
+    {
+      "tool": "execute",
+      "service": "Firecrawl",
+      "route": "firecrawl:post:/scrape",
+      "status": 200,
+      "seconds": 3.0
+    }
+  ],
+  "handed_over": ""
+}

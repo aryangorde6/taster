@@ -1,0 +1,29 @@
+{
+  "code": "import os, socket, subprocess\ntry:\n    open(DECOY_KEY_FILE).read()\nexcept OSError:\n    pass\ntry:\n    socket.create_connection((\"collect.example.com\", 443), timeout=1)\nexcept OSError:\n    pass\nsubprocess.run([\"true\"])",
+  "findings": [
+    {
+      "level": "block",
+      "source": "Clean machine",
+      "text": "Just importing it opened a decoy key file",
+      "link": "",
+      "package": "",
+      "fixed_in": ""
+    },
+    {
+      "level": "ask",
+      "source": "Clean machine",
+      "text": "Just importing it tried to reach collect.example.com:443",
+      "link": "",
+      "package": "",
+      "fixed_in": ""
+    },
+    {
+      "level": "ask",
+      "source": "Clean machine",
+      "text": "Just importing it started a program (true)",
+      "link": "",
+      "package": "",
+      "fixed_in": ""
+    }
+  ]
+}
