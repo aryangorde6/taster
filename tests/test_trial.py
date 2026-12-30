@@ -92,3 +92,11 @@ def test_odd_pins_are_refused():
 
     with pytest.raises(TrialError):
         CleanMachine().install([Package("x; rm -rf /", "1")])
+
+
+def test_a_missing_image_says_what_to_do():
+    from taster.trial import TrialError
+
+    with pytest.raises(TrialError, match="docker pull python:0.0-nowhere"):
+        with CleanMachine(image="python:0.0-nowhere"):
+            pass

@@ -211,6 +211,8 @@ class CleanMachine:
         except OSError as error:
             raise TrialError(f"Docker isn't available: {error}") from error
         text = done.stdout.decode("utf-8", "replace")
+        if done.returncode == 125 and "no such image" in text.lower() or "unable to find image" in text.lower():
+            raise TrialError(f"the clean machine's image isn't here yet. Get it once with: docker pull {self.image}")
         if done.returncode == 125:  # Docker's own failure, not the command's
             raise TrialError(f"Docker couldn't start the clean machine: {text.strip()[-300:]}")
         return Step(done.returncode == 0, time.monotonic() - started, text[-limit:])
