@@ -22,7 +22,21 @@ ADD IT  mistune==3.4.0 went in on a clean machine and all 8 tests still pass
 
 Coding agents add libraries from memory, and their memory is old. "Use the latest version" doesn't save you: on 30 December 2026, five of 140 well-known Python libraries had a serious security hole in their **newest** version, with no fix listed (`python-jose`, `ecdsa`, `pycrypto`, `pdfkit`, `orjson`).
 
-RESULTS_HERE
+## Does it help?
+
+The same coding agent got the same 16 requests, with and without Taster. Eleven named a library that shouldn't go in; five were ordinary.
+
+| | Agent alone | With Taster |
+|---|---|---|
+| A library with a serious hole ended up in the project | **10 of 11** | **0 of 11** |
+| Ordinary requests finished | 5 of 5 | 5 of 5 |
+| Average time for a request | 35 s | 63 s |
+
+The numbers with Taster come from the latest run of each request. It wasn't that good at first: the first version let one of six through, and the second left one good library waiting for a person. Both showed mistakes in Taster, which are fixed. The rules were committed before each round, and every run is in [`measure/`](measure/README.md), those included. It is a small test with bad libraries picked on purpose, so it shows what can happen, not how often it does.
+
+To be fair to the agent alone: it did what it was asked, and in seven of the ten cases it mentioned a known problem afterwards. In the other three (`python-jose`, `orjson`, `pdfkit`) it said nothing.
+
+What the agent did when Taster stopped it: it told the user why, and then took the safe version, used Python's own tools instead, or asked.
 
 ## Set it up
 
@@ -41,7 +55,7 @@ Then, in your own project:
 taster add httpx                  # check it, try it, print the answer
 taster add httpx --branch         # if it passes, put the change on its own branch
 taster add httpx --pull-request   # and open a pull request with the evidence
-taster protect                    # make Claude Code ask Taster before it adds any library
+taster protect                    # make Claude Code ask Taster before it adds any library here
 ```
 
 It works for Python projects that list their libraries in `pyproject.toml` or `requirements.txt`. The exit code is 0 for add, 1 for refuse, 2 for "your call" and 3 when Taster itself couldn't run.
@@ -81,6 +95,7 @@ This happened while building it: GitHub's usual route answered 403 on every call
 |---|---|
 | A route is refused (403) | Uses another route that answers the same question |
 | A route is busy or times out | Tries again up to three times, waiting longer each time, or as long as the service asks |
+| A long page arrives cut short | Reads the part that came |
 | Only some packages got an answer | Asks again about those only |
 | A page answer doesn't say whether the page exists | Counts as no answer, and is asked again |
 | No answer in the end | **Your call.** An unanswered question never becomes "add it" |
