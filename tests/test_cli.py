@@ -61,3 +61,31 @@ def test_an_uncertain_replacement_is_never_handed_over(ready, capsys, monkeypatc
     monkeypatch.setattr(cli.pull, "make_branch", lambda *_: pytest.fail("no branch for an open question"))
     assert cli.main([*ready(report), "--branch"]) == 1
     assert "MAYBE THIS ONE" in capsys.readouterr().out
+
+
+def test_being_stopped_still_cleans_up(monkeypatch, small_project):
+    import os
+    import signal
+
+    done = []
+
+    class Slow:
+        def __init__(self, *_):
+            pass
+
+        def consider(self, want):
+            try:
+                os.kill(os.getpid(), signal.SIGTERM)
+                signal.pause()
+            finally:
+                done.append("clean")
+
+    monkeypatch.setattr(cli, "_services", lambda: None)
+    monkeypatch.setattr(cli, "Taster", Slow)
+    before = signal.getsignal(signal.SIGTERM)
+    try:
+        with pytest.raises(SystemExit) as stop:
+            cli.main(["add", "lib", "--project", str(small_project)])
+    finally:
+        signal.signal(signal.SIGTERM, before)
+    assert done == ["clean"] and stop.value.code == 143

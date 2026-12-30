@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import signal
 import sys
 from pathlib import Path
 
@@ -39,6 +40,7 @@ def main(argv: list[str] | None = None) -> int:
     on = commands.add_parser("protect", help="make Claude Code ask Taster before it adds a library to this project")
     on.add_argument("--project", type=Path, default=Path("."))
     args = parser.parse_args(argv)
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))  # stopped from outside: still remove the clean machine on the way out
     if args.command == "guard":
         return _guard()
     if args.command == "protect":
