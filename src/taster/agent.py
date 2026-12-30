@@ -41,6 +41,7 @@ class Report:
     tests_after: int | None = None
     events: list[Event] = field(default_factory=list)
     calls: list[dict] = field(default_factory=list)  # what went through Produck
+    failing_anyway: int = 0  # tests that fail on a clean machine without the library too
     tried: bool = False  # it was installed on the clean machine
     dead_end: bool = False  # no version of it can go in: a hole nobody fixed, or nothing pip can add safely
     instead: "Instead | None" = None
@@ -115,7 +116,8 @@ class Taster:
             report.dead_end = True
             return _end(report, REFUSE, f"No version of {name} without a serious security hole after {MAX_TRIES} tries")
 
-        if not before.ok:  # the three services had nothing against it, but a trial would show nothing
+        known = before.failed if not before.ok and before.passed else frozenset()  # these fail without the library too
+        if not before.ok and not known:  # the three services had nothing against it, but a trial would show nothing
             return _end(report, ASK_PERSON, "The project's own tests fail before the library goes in, so a new failure couldn't be seen",
                         Finding(ASK, "Clean machine", before.tail(6)))
         report.tried = True
@@ -126,9 +128,14 @@ class Taster:
         report.findings += _behaviour(probe, main)
         after = self._time(report, "Run the project's tests again", lambda: machine.test(self.project.test))
         report.tests_after = after.passed
-        if not after.ok:
-            report.findings.append(Finding(BLOCK, "Clean machine", f"The project's tests fail with {main.pin} in place: {after.tail(4)}"))
-        elif after.passed != before.passed:
+        report.failing_anyway = len(known)
+        if known and after.failed <= known and (after.ok or after.failed):
+            report.findings.append(Finding(NOTE, "Clean machine", f"{len(known)} of the project's tests already fail on a clean machine without it, and no others fail with it"))
+        elif not after.ok:
+            new = sorted(after.failed - known)
+            text = f"{new[0]} passed before and fails now" if known and new else f"The project's tests fail with {main.pin} in place: {after.tail(4)}"
+            report.findings.append(Finding(ASK if known else BLOCK, "Clean machine", text))
+        if after.passed != before.passed and after.ok or known and (after.passed or 0) < before.passed:
             report.findings.append(Finding(ASK, "Clean machine", f"{before.passed} tests passed before, {after.passed} after"))
         report.requirement = f"{name}{extras}>={main.version}" if not parsed[3] or report.skipped else re.sub(r"\s+", "", want)
         return self._decide(report, main)
@@ -230,7 +237,7 @@ class Taster:
             report.findings.append(asks[-1])
         if asks:
             return _end(report, ASK_PERSON, asks[0].text)
-        tests = f"all {report.tests_after} tests still pass" if report.tests_after else "the tests still pass"
+        tests = f"{'the same' if report.failing_anyway else 'all'} {report.tests_after} tests still pass" if report.tests_after else "the tests still pass"
         return _end(report, ADD, f"{main.pin} went in on a clean machine and {tests}")
 
     def _time(self, report: Report, what: str, job: Callable):

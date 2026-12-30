@@ -48,6 +48,11 @@ class Step:
     note: str = ""
 
     @property
+    def failed(self) -> frozenset[str]:
+        """The names of the tests that failed, as pytest lists them at the end."""
+        return frozenset(re.findall(r"(?m)^(?:FAILED|ERROR) (\S+)", self.output))
+
+    @property
     def passed(self) -> int | None:
         found = re.findall(r"(\d+) passed", self.output)
         return int(found[-1]) if found else None
@@ -136,8 +141,7 @@ class CleanMachine:
             network=True, timeout=180, limit=20_000_000,
         )
         if not step.ok:
-            step.output = step.output.rpartition("TASTER-SPLIT")[2]  # pip's own words, without our list
-            return [], step
+            return [], replace(step, output=step.output.rpartition("TASTER-SPLIT")[2])  # pip's own words, without our list
         before, _, report = step.output.partition("TASTER-SPLIT")
         have = {key(p["name"]): p["version"] for p in _first_json(before)}
         found = []

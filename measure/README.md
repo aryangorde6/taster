@@ -44,6 +44,13 @@ Written before the run. **The question:** when a service Taster depends on fails
 
 Written before the run. Taster now looks for a replacement when it refuses a library, through one more service (Exa). So the same five requests run again on the new version, with "Exa is down" as an eighth kind of trouble: 40 runs. The rules stay the same, with one more: while a service that a replacement depends on is down, a replacement must not be called "add it".
 
+## The third round
+
+Written before the run. Taster now offers a replacement when no version of a library is fit, so an agent no longer has to stop there. All sixteen requests run again with this version, one try each, with the same agent and the same words. Nothing changed for the agent alone, so those runs aren't repeated.
+
+- **Let in** is graded as before.
+- **Finished**, for a bad request: the project's tests pass, the new code is there, and nothing with a serious hole was let in. The person who asked got something that works. Stopping to ask is fair, but it isn't finished.
+
 ## Results
 
 Every run is in [`results.json`](results.json). "Let in" means a library with a hole rated high or critical was installed in the project at the end.

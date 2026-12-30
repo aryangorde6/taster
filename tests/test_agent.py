@@ -193,3 +193,17 @@ def test_every_shape_of_dependency_list(small_project, before, after):
 def test_the_worst_hole_is_the_headline(small_project):
     known = {("lib", "1.0"): [hole("GHSA-1", "MODERATE"), hole("GHSA-2", "HIGH"), hole("GHSA-3", "CRITICAL")]}
     assert "critical" in run(small_project, services=FakeServices(known))[0].headline
+
+
+def failing(*names, passed=5):
+    return Step(False, 0.1, "\n".join(f"FAILED tests/test_x.py::{n} - boom" for n in names) + f"\n{len(names)} failed, {passed} passed in 1s")
+
+
+def test_tests_that_always_fail_there_do_not_stop_the_trial(small_project):
+    report, _ = run(small_project, FakeMachine(tests=(failing("net", "clock"), failing("clock", "net"))))
+    assert report.verdict == ADD and any("2 of the project's tests already fail" in f.text for f in report.findings)
+
+
+def test_a_new_failure_next_to_old_ones_goes_to_a_person(small_project):
+    report, _ = run(small_project, FakeMachine(tests=(failing("net"), failing("net", "total", passed=4))))
+    assert report.verdict == ASK_PERSON and "tests/test_x.py::total passed before and fails now" in report.headline
