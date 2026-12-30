@@ -20,7 +20,7 @@ OWN = "Python's own"  # they went back to the standard library, so there is noth
 _PULL = re.compile(r"https?://github\.com/([\w.-]+/[\w.-]+)/pull/(\d+)/?$")
 _FILLER = (r"(?:(?:the|a|an|its|our|new|newer|patched|maintained|actively|upstream|official|modern|safer|secure|faster|lighter|abandoned|"
            r"unmaintained|vulnerable|deprecated|insecure)\s+)*")
-_NAME = _FILLER + r"(?P<new>[A-Za-z0-9][\w.-]*)"
+_NAME = _FILLER + r"(?:[\w.-]+/)?(?P<new>[A-Za-z0-9][\w.-]*)"
 _THING = r"(?:\s+(?:dependency|dependencies|library|package|module|usage|dep))?"
 _SWITCH = r"\b(?:replac|migrat|switch|swap|mov|chang|convert|port|transition|drop|remov|deprecat|ditch)\w*\b"
 _STANDARD = re.compile(r"^(?:the\s+)?(?:pythons?3?\s+)?(?:own\s+)?(?:standard|stdlib|std|built-?in|native)\b", re.I)

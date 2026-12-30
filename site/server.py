@@ -92,7 +92,8 @@ def metadata(name: str, version: str) -> Package | None:
     if len(version) > 100 or not VERSION.fullmatch(version):
         raise ServiceError("PyPI", "Unknown version")
     urls = [*(info.get("project_urls") or {}).values(), info.get("home_page")]
-    return Package(name, version, links=tuple(url for url in urls if isinstance(url, str)))
+    return Package(name, version, links=tuple(url for url in urls if isinstance(url, str)),
+                   description=str(info.get("description") or "")[:60_000])
 
 
 def connect(deadline: float) -> ProduckServices:

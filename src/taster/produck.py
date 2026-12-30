@@ -6,11 +6,15 @@ When a route is refused (a shared rate limit, say), the next route that answers 
 
 from __future__ import annotations
 
+import base64
+import hashlib
 import json
+import os
 import re
 import threading
 import time
 from collections.abc import Callable
+from pathlib import Path
 
 from .router import Router
 from .services import ServiceError
@@ -20,13 +24,23 @@ ROUTES = {
     "holes": ["osv:post:/v1/query"],
     "repository": ["github:get:/repos/{owner}/{repo}", "github:get:/search/repositories"],
     "page": ["firecrawl:post:/scrape"],
+    "readme": ["github:get:/repos/{owner}/{repo}/readme"],
     "moves": ["exa:post:/search"],
     "repositories": ["github:get:/search/repositories", "github:get:/repos/{owner}/{repo}"],
 }
-SERVICE = {"holes": "OSV", "repository": "GitHub", "page": "Firecrawl", "moves": "Exa", "repositories": "GitHub"}
+SERVICE = {"holes": "OSV", "repository": "GitHub", "page": "Firecrawl", "readme": "GitHub", "moves": "Exa", "repositories": "GitHub"}
 TRIES = 3
 _BUSY = {408, 425, 429, 500, 502, 503, 504}
 _PAGE_LIMIT = 60_000
+_SPENT = 402
+_KEEP_SECONDS = 24 * 3600
+
+# When Produck itself turns a call down there is no status, only a word such as "out_of_credits".
+_CALL = """
+  const call = async request => {
+    const reply = await produck.call(request);
+    return reply.status === undefined ? { status: reply.error === "out_of_credits" ? 402 : 502, body: null } : reply;
+  };"""
 
 _FIND = """async () => {
   const wanted = %s;
@@ -99,7 +113,7 @@ _PAGE = """async () => {
   return { status: reply.status === 200 && !page ? 502 : reply.status, page, text: text.slice(0, %d) };
 }"""
 
-# Three ways to ask, because one search never shows every project that moved.
+# Two ways to ask, because one search never shows every project that moved.
 _MOVES = """async () => {
   const queries = %s, route_id = %s;
   const replies = await Promise.all(queries.map(query => produck.call({ route_id, body: {
@@ -109,6 +123,12 @@ _MOVES = """async () => {
   if (bad) return { status: bad.status === 200 ? 502 : bad.status };
   const hits = replies.flatMap(r => r.body.results || []);
   return { status: 200, hits: hits.map(h => ({ title: h.title || "", url: h.url || "", text: (h.text || "").slice(0, 400) })) };
+}"""
+
+_README = """async () => {
+  const [owner, repo] = %s;
+  const reply = await produck.call({ route_id: %s, path_params: { owner, repo } });
+  return { status: reply.status, content: reply.status === 200 ? String((reply.body || {}).content || "").slice(0, 90000) : "" };
 }"""
 
 _REPOSITORIES = """async () => {
@@ -132,15 +152,16 @@ _REPOSITORY_NAME = re.compile(r"[\w.-]+/[\w.-]+")
 
 
 class ProduckServices:
-    def __init__(self, router: Router, wait: Callable[[float], None] = time.sleep):
-        self.router, self.wait = router, wait
+    def __init__(self, router: Router, wait: Callable[[float], None] = time.sleep, keep: Path | None = None):
+        self.router, self.wait, self.keep = router, wait, keep
         self.calls: list[dict] = []  # every call made, for the report
         self._usable: dict[str, str] | None = None
         self._lock = threading.Lock()  # the three checks run at once, but routes are looked up once
 
     @classmethod
     def from_environment(cls) -> "ProduckServices":
-        return cls(Router.from_environment())
+        base = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
+        return cls(Router.from_environment(), keep=base / "taster" / "pages")
 
     def connect(self) -> None:
         """Ask `search` which of the known routes exist and need no further sign-in."""
@@ -166,12 +187,19 @@ class ProduckServices:
         return reply.get("record")
 
     def page(self, url: str) -> tuple[int, str]:
-        reply = self._first("page", lambda route: _PAGE % (json.dumps(route), json.dumps(url), 2 * _PAGE_LIMIT, _PAGE_LIMIT))
-        return int(reply.get("page") or reply["status"]), reply.get("text", "")
+        def read() -> list:
+            reply = self._first("page", lambda route: _PAGE % (json.dumps(route), json.dumps(url), 2 * _PAGE_LIMIT, _PAGE_LIMIT))
+            return [int(reply.get("page") or reply["status"]), reply.get("text", "")]
+
+        return tuple(self._kept("page", url, read))
 
     def moves(self, name: str) -> list[dict]:
-        ask = [f"Replace {name} with", f"merged pull request: migrate from {name} to another Python library", f"Switch from {name} to"]
-        return self._first("moves", lambda route: _MOVES % (json.dumps(ask), json.dumps(route)))["hits"]
+        ask = [f"Replace {name} with", f"merged pull request: migrate from {name} to another Python library"]
+        return self._kept("moves", name, lambda: self._first("moves", lambda route: _MOVES % (json.dumps(ask), json.dumps(route)))["hits"])
+
+    def readme(self, owner: str, name: str) -> str:
+        reply = self._first("readme", lambda route: _README % (json.dumps([owner, name]), json.dumps(route)))
+        return base64.b64decode(reply.get("content") or "", validate=False).decode("utf-8", "replace")[:_PAGE_LIMIT]
 
     def repositories(self, names: list[str]) -> list[dict]:
         names = [n for n in dict.fromkeys(names) if _REPOSITORY_NAME.fullmatch(n)][:40]
@@ -199,19 +227,44 @@ class ProduckServices:
             for again in range(TRIES):
                 attempts += 1
                 reply = self._run("execute", SERVICE[need], route, code(route))
-                status = reply["status"]
+                status = reply.get("status") if isinstance(reply, dict) else None
+                if not isinstance(status, int):
+                    raise ServiceError(SERVICE[need], "sent an answer Taster can't read", attempts=attempts)
                 if status in (200, 404):
                     return reply
                 if status not in _BUSY:
                     break
                 if again < TRIES - 1:
                     self.wait(2 ** again)
-        raise ServiceError(SERVICE[need], f"answered {status}", attempts=attempts)
+        why = "Produck is out of credits" if status == _SPENT else f"answered {status}"
+        raise ServiceError(SERVICE[need], why, attempts=attempts)
+
+    def _kept(self, need: str, about: str, ask: Callable):
+        """Firecrawl and Exa cost credits, so their answers are used again for a day. Holes are always looked up fresh."""
+        if not self.keep:
+            return ask()
+        path = self.keep / (hashlib.sha256(f"{need}\0{about}".encode()).hexdigest()[:32] + ".json")
+        try:
+            if time.time() - path.stat().st_mtime < _KEEP_SECONDS:
+                return json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            pass
+        answer = ask()
+        try:
+            self.keep.mkdir(parents=True, exist_ok=True, mode=0o700)
+            fresh = path.with_suffix(f".{os.getpid()}-{threading.get_ident()}")
+            fresh.write_text(json.dumps(answer), encoding="utf-8")
+            fresh.replace(path)
+        except OSError:
+            pass  # not being able to remember is no reason to fail
+        return answer
 
     def _run(self, tool: str, service: str, route: str, code: str):
         started = time.monotonic()
         note = {"tool": tool, "service": service, "route": route, "status": "failed"}
         self.calls.append(note)
+        if tool == "execute":
+            code = code.replace("produck.call(", "call(").replace("async () => {", "async () => {" + _CALL, 1)
         try:
             reply = getattr(self.router, tool)(code)
         finally:

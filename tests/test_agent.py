@@ -39,6 +39,10 @@ class FakeServices:
         self._up("Firecrawl")
         return self.status, self.text
 
+    def readme(self, owner, name):
+        self._up("GitHub readme")
+        return self.text
+
     def moves(self, name):
         self._up("Exa")
         return self.pages
@@ -57,6 +61,9 @@ class FakeMachine:
     __exit__ = lambda self, *_: None
     load = lambda self, project: None
     install_project = lambda self, command: OK
+    listed = None
+    words = ""  # the description pip gets with the library
+    on_pypi = lambda self, name: self.listed
 
     def test(self, command):
         return self.tests.pop(0)
@@ -66,7 +73,7 @@ class FakeMachine:
         if not self.versions:
             return [], Step(False, 0.1, "No matching distribution found")
         name = re.match(r"[\w-]+", requirements[0])[0]
-        return [Package(name, self.versions.pop(0), self.replaces, (f"https://github.com/o/{name}",))], OK
+        return [Package(name, self.versions.pop(0), self.replaces, (f"https://github.com/o/{name}",), self.words)], OK
 
     def install(self, packages):
         self.installed += packages
@@ -207,3 +214,23 @@ def test_tests_that_always_fail_there_do_not_stop_the_trial(small_project):
 def test_a_new_failure_next_to_old_ones_goes_to_a_person(small_project):
     report, _ = run(small_project, FakeMachine(tests=(failing("net"), failing("net", "total", passed=4))))
     assert report.verdict == ASK_PERSON and "tests/test_x.py::total passed before and fails now" in report.headline
+
+
+def test_without_firecrawl_the_text_pip_has_is_read_instead(small_project):
+    machine = FakeMachine()
+    machine.words = "A fine library."
+    report, _ = run(small_project, machine, FakeServices(down=("Firecrawl",)))
+    assert report.verdict == ADD and any(f.source == "PyPI" and "doesn't say it was given up" in f.text for f in report.findings)
+    machine = FakeMachine()
+    machine.words = "This project is no longer maintained."
+    report, _ = run(small_project, machine, FakeServices(down=("Firecrawl",)))
+    assert report.verdict == ASK_PERSON and "no longer maintained" in report.headline
+    assert "description" not in str(report.as_dict())  # whole pages don't belong in the report
+
+
+@pytest.mark.parametrize("listed, verdict", [(False, REFUSE), (True, ASK_PERSON), (None, ASK_PERSON)])
+def test_without_firecrawl_pypi_itself_says_whether_a_name_exists(small_project, listed, verdict):
+    machine = FakeMachine(versions=())
+    machine.listed = listed
+    report, _ = run(small_project, machine, FakeServices(down=("Firecrawl", "Exa")))
+    assert report.verdict == verdict and ("no library called" in report.headline) == (listed is False)

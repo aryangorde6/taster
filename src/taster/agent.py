@@ -6,7 +6,7 @@ import re
 import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 
 from . import checks, instead
 from .checks import ASK, BLOCK, NOTE, Finding
@@ -47,7 +47,8 @@ class Report:
     instead: "Instead | None" = None
     instead_note: str = ""  # what else is known about replacing it, or why nothing is offered
 
-    as_dict = asdict
+    def as_dict(self) -> dict:
+        return asdict(self, dict_factory=lambda pairs: {k: v for k, v in pairs if k != "description"})  # whole pages of text
 
 
 @dataclass
@@ -92,7 +93,7 @@ class Taster:
         for _ in range(MAX_TRIES):
             packages, step = self._time(report, f"Work out what {asked} brings", lambda: machine.resolve(asked, *floors.values()))
             if not step.ok:
-                return self._not_found(report, name, step.tail(4))
+                return self._not_found(report, name, step.tail(4), machine)
             report.packages = packages
             main = next((p for p in packages if key(p.name) == key(name)), None)
             if main is None:
@@ -152,7 +153,7 @@ class Taster:
                 self._event(report, Event(what, True, time.monotonic() - started))
         except ServiceError as error:
             self._event(report, Event(what, False, time.monotonic() - started, error.message))
-            report.instead_note = f"Taster couldn't look for a replacement: {error.service} gave no answer"
+            report.instead_note = f"Taster couldn't look for a replacement: {error.service} gave no answer ({error.message})"
             return
         options, own = instead.rank(moves, records)
         if own:
@@ -212,16 +213,18 @@ class Taster:
         self._event(report, Event(f"{what} ({source})", ok, time.monotonic() - started, detail))
         return found
 
-    def _not_found(self, report: Report, name: str, output: str) -> Report:
+    def _not_found(self, report: Report, name: str, output: str, machine: CleanMachine) -> Report:
         """pip found nothing it may install. Either the name doesn't exist, or it comes only as source code."""
         url = f"https://pypi.org/project/{name}/"
         try:
-            status, _ = self.services.page(url)
-        except ServiceError as error:
-            return _end(report, ASK_PERSON, f"pip can't install {name}, and its page couldn't be read", Finding(ASK, "Firecrawl", error.message, url))
+            status, source = self.services.page(url)[0], "Firecrawl"
+        except ServiceError:
+            status, source = {True: 200, False: 404}.get(machine.on_pypi(name)), "PyPI"
+        if status is None:
+            return _end(report, ASK_PERSON, f"pip can't install {name}, and its page couldn't be read", Finding(ASK, "Firecrawl", "no answer about its page", url))
         if status == 404:
             return _end(report, REFUSE, f"There is no library called {name} on PyPI. The name may be a slip or made up",
-                        Finding(BLOCK, "Firecrawl", f"PyPI has no page for {name}", url))
+                        Finding(BLOCK, source, f"PyPI has no page for {name}", url))
         report.dead_end = True
         return _end(report, ASK_PERSON, f"{name} exists, but not as something pip can add here without running its setup script",
                     Finding(ASK, "Clean machine", output, url))
@@ -254,14 +257,21 @@ class Taster:
 
 def own_words(services: Services, package: Package, page: str, closely: bool = False) -> list[Finding]:
     """What a library's own page says about its future. Looking closely, also its README on GitHub, where a warning often is."""
-    links, repo = [page], checks.github_repository(package)
+    repo = checks.github_repository(package)
+    sources = [(page, "PyPI", lambda: package.description)]
     if closely and repo:
-        links.append(f"https://github.com/{'/'.join(repo)}")
-    for link in links:
-        status, text = services.page(link)
-        if status >= 400 or not text.strip():
-            raise ServiceError("Firecrawl", f"{link} answered {status}")
-        found = checks.page(package, link, text)
+        sources.append((f"https://github.com/{'/'.join(repo)}", "GitHub", lambda: services.readme(*repo)))
+    for link, second, other_way in sources:
+        source = "Firecrawl"
+        try:
+            status, text = services.page(link)
+            if status >= 400 or not text.strip():
+                raise ServiceError("Firecrawl", f"{link} answered {status}")
+        except ServiceError:
+            source, text = second, other_way()  # the same words from another place
+            if not text.strip():
+                raise
+        found = [replace(f, source=source) for f in checks.page(package, link, text)]
         if found[0].level != NOTE:
             break
     return found

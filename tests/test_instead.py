@@ -33,6 +33,7 @@ def record(name, stars=5000, language="Python", fork=False):
     ("orjson", "Replace vulnerable orjson with standard library JSON", OWN),
     ("orjson", "fix: replace orjson with stdlib json", OWN),
     ("nose", "nose -> pytest", "pytest"),
+    ("pycrypto", "Replace PyCrypto with pyca/cryptography", "cryptography"),
     ("pytz", "refactor: remove `pytz` and use standard library `zoneinfo`", OWN),
     ("pytz", "Switch to zoneinfo from pytz", OWN),
     ("pytz", "Replace pytz with datetime.timezone", OWN),

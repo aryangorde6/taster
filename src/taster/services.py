@@ -23,6 +23,9 @@ class Services(Protocol):
     def page(self, url: str) -> tuple[int, str]:
         """A web page as (status, text), read through Firecrawl."""
 
+    def readme(self, owner: str, name: str) -> str:
+        """A repository's README, straight from GitHub. The second source when Firecrawl gives no answer."""
+
     def moves(self, name: str) -> list[dict]:
         """GitHub pages about projects that stopped using a library: title, url and text, found through Exa."""
 

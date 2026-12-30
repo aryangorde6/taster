@@ -67,6 +67,7 @@ class Package:
     version: str
     replaces: str = ""  # the version the project had before, if any
     links: tuple[str, ...] = ()  # the web addresses its own metadata gives
+    description: str = field(default="", repr=False, compare=False)  # the text of its page on PyPI, as pip gets it
 
     @property
     def pin(self) -> str:
@@ -149,8 +150,15 @@ class CleanMachine:
             meta = item["metadata"]
             links = [u.split(",", 1)[-1].strip() for u in meta.get("project_url", [])] + [meta.get("home_page") or ""]
             links = tuple(u for u in links if u.startswith(("https://", "http://")))
-            found.append(Package(meta["name"], meta["version"], have.get(key(meta["name"]), ""), links))
+            found.append(Package(meta["name"], meta["version"], have.get(key(meta["name"]), ""), links, (meta.get("description") or "")[:60_000]))
         return found, step
+
+    def on_pypi(self, name: str) -> bool | None:
+        """Whether PyPI lists this name at all. None when PyPI didn't say."""
+        step = self._run(
+            "python -I -c 'import sys, urllib.request, urllib.error\ntry:\n urllib.request.urlopen(sys.argv[1], timeout=20); print(200)\n"
+            f"except urllib.error.HTTPError as e: print(e.code)' {shlex.quote(f'https://pypi.org/simple/{key(name)}/')}", network=True, timeout=40)
+        return {"200": True, "404": False}.get(step.output.strip()[-3:])
 
     def install(self, packages: list[Package]) -> Step:
         """Fetch the exact wheels with the network on, then install them with it off."""

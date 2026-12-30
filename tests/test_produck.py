@@ -108,3 +108,38 @@ def test_when_the_project_search_is_refused_they_are_asked_for_one_by_one():
     produck, router, waits = services({"status": 403}, {"status": 200, "found": found})
     assert produck.repositories(["o/r"]) == found and not waits
     assert '"github:get:/search/repositories"' in router.sent[0] and '"github:get:/repos/{owner}/{repo}"' in router.sent[1]
+
+
+def test_spent_credits_are_named_and_never_crash():
+    produck, _, waits = services({"status": 402})
+    with pytest.raises(ServiceError, match="out of credits"):
+        produck.page("https://pypi.org/project/x/")
+    assert not waits  # trying again wouldn't help
+    for odd in ({}, None, [], "text", {"status": None}):
+        with pytest.raises(ServiceError, match="can't read"):
+            services(odd)[0].moves("x")
+
+
+def test_every_script_turns_a_refused_call_into_a_status():
+    produck, router, _ = services({"status": 200, "page": 200, "text": "hi"})
+    produck.page("https://pypi.org/project/x/")
+    code = router.sent[0]
+    assert code.count("produck.call(") == 1 and "out_of_credits" in code and "await call({" in code
+
+
+def test_paid_answers_are_kept_for_a_day_and_holes_never(tmp_path):
+    import os
+    router = FakeRouter({"status": 200, "page": 200, "text": "one"}, {"status": 200, "page": 200, "text": "two"},
+                        [{"name": "a", "version": "1", "status": 200, "vulns": []}], [{"name": "a", "version": "1", "status": 200, "vulns": [1]}])
+    produck = ProduckServices(router, keep=tmp_path)
+    assert produck.page("u") == produck.page("u") == (200, "one") and len(router.sent) == 1
+    for file in tmp_path.iterdir():
+        os.utime(file, (1, 1))
+    assert produck.page("u") == (200, "two")
+    assert produck.holes([("a", "1")]) != produck.holes([("a", "1")])
+
+
+def test_a_readme_comes_decoded():
+    import base64
+    produck, router, _ = services({"status": 200, "content": base64.encodebytes("Héllo".encode() * 40).decode()})
+    assert produck.readme("o", "r").startswith("Héllo") and "/readme" in router.sent[0]
