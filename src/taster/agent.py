@@ -134,7 +134,7 @@ class Taster:
                 raise ServiceError("Firecrawl", f"{page} answered {status}")
             return checks.page(main, page, text)
 
-        jobs = {"OSV": (f"Look up {len(packages)} packages for known holes", holes),
+        jobs = {"OSV": (f"Look up {len(packages)} package{'s' * (len(packages) != 1)} for known holes", holes),
                 "GitHub": (f"Look at how {main.name} is looked after", health),
                 "Firecrawl": (f"Read {main.name}'s own page", docs)}
         with ThreadPoolExecutor(len(jobs)) as pool:
@@ -183,7 +183,7 @@ class Taster:
         started = time.monotonic()
         result = job()
         step = result[1] if isinstance(result, tuple) else result
-        self._event(report, Event(what, getattr(step, "ok", True), time.monotonic() - started))
+        self._event(report, Event(what, getattr(step, "ok", True), time.monotonic() - started, getattr(step, "note", "")))
         return result
 
     def _event(self, report: Report, event: Event) -> None:

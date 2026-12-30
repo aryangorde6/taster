@@ -60,6 +60,26 @@ def test_a_library_that_reaches_for_keys_is_seen_and_has_no_network(small_projec
         assert not machine._run("python -c \"import socket; socket.create_connection(('1.1.1.1', 443), timeout=3)\"").ok
 
 
+def test_the_projects_own_libraries_are_kept_but_never_with_a_new_one(small_project):
+    project = Project.load(small_project)
+    (small_project / "pyproject.toml").write_text((small_project / "pyproject.toml").read_text() + f"\n# {small_project}\n")
+    with CleanMachine() as first:
+        first.load(project)
+        assert first.install_project(project.install).note == ""
+        packages, _ = first.resolve("sniffio")
+        assert first.install(packages).ok
+    with CleanMachine() as second:
+        second.load(project)
+        step = second.install_project(project.install)
+        assert step.ok and "kept" in step.note
+        assert second.test(project.test).passed == 2
+        assert not second._run("/work/venv/bin/python -c 'import sniffio'").ok
+    (small_project / "extra.py").write_text("")
+    with CleanMachine() as third:  # another file in the project, so nothing old is reused
+        third.load(project)
+        assert third._shape != second._shape
+
+
 def test_a_name_that_does_not_exist_is_reported(small_project):
     with CleanMachine() as machine:
         assert machine._run("python -m venv /work/venv").ok

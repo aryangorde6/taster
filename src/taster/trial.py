@@ -5,17 +5,23 @@ Rules this file keeps:
 - New packages come as wheels only, so no setup script ever runs.
 - From the moment a new package is installed, the machine has no network.
 - Every container and the volume are removed at the end, also after an error.
+- Only the project's own installed libraries are kept for a day, to save time. They are copied out of
+  that store before a new library arrives, and nothing that ran a new library can write to it.
 """
 
 from __future__ import annotations
 
+import fcntl
+import hashlib
 import json
+import os
 import re
 import shlex
 import subprocess
 import time
 import uuid
-from dataclasses import asdict, dataclass, field
+from contextlib import contextmanager
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 
 from .project import Project
@@ -24,6 +30,7 @@ IMAGE = "python:3.12"
 USER = "1000:1000"
 _PIN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*==[A-Za-z0-9][A-Za-z0-9.!+_-]*$")
 _OUTPUT_LIMIT = 20_000
+KEEP_SECONDS = 24 * 3600
 # Decoy keys. They open nothing. A package that reads one while being imported is after real ones.
 DECOYS = (".aws/credentials", ".ssh/id_rsa", ".netrc", ".config/gh/hosts.yml", ".git-credentials", ".pypirc")
 
@@ -38,6 +45,7 @@ class Step:
     seconds: float
     output: str
     timed_out: bool = False
+    note: str = ""
 
     @property
     def passed(self) -> int | None:
@@ -76,6 +84,7 @@ class CleanMachine:
         self.image, self.memory = image, memory
         self.id = f"taster-{uuid.uuid4().hex[:10]}"
         self._count = 0
+        self._shape = b""
 
     def __enter__(self) -> "CleanMachine":
         self._docker(["volume", "create", "--label", "taster=1", self.id])
@@ -96,9 +105,24 @@ class CleanMachine:
         step = self._run("tar -xf - -C /work/project", stdin=project.tar())
         if not step.ok:
             raise TrialError(f"couldn't copy the project in: {step.tail(3)}")
+        self._shape = project.shape()
 
     def install_project(self, command: str, timeout: int = 420) -> Step:
-        return self._run(f"python -m venv /work/venv && . /work/venv/bin/activate && {command}", network=True, timeout=timeout)
+        """Install the project and its own libraries, or reuse today's copy when nothing about them changed."""
+        store = "taster-kept-" + hashlib.sha256(b"\0".join([self._shape, command.encode(), self.image.encode()])).hexdigest()[:20]
+        with _one_at_a_time():
+            self._forget_old_stores()
+            if self._volume_exists(store):
+                step = self._run("cp -a /kept/venv /work/venv", mount=f"{store}:/kept:ro")
+                if step.ok:
+                    return replace(step, note="kept from an earlier run today")
+            step = self._run(f"python -m venv /work/venv && . /work/venv/bin/activate && {command}", network=True, timeout=timeout)
+            if step.ok and self._shape:
+                self._docker(["volume", "create", "--label", "taster-kept=1", "--label", f"made={int(time.time())}", store])
+                kept = self._run("cp -a /work/venv /kept/venv.new && mv /kept/venv.new /kept/venv", mount=f"{store}:/kept", root=True)
+                if not kept.ok:
+                    subprocess.run(["docker", "volume", "rm", "-f", store], capture_output=True, timeout=60)
+            return step
 
     def test(self, command: str, timeout: int = 420) -> Step:
         return self._run(f". /work/venv/bin/activate && {command}", timeout=timeout)
@@ -159,7 +183,7 @@ class CleanMachine:
     # -- plumbing -----------------------------------------------------------------------------
 
     def _run(self, script: str, *, network: bool = False, root: bool = False, stdin: bytes | None = None,
-             timeout: int = 120, limit: int = _OUTPUT_LIMIT) -> Step:
+             timeout: int = 120, limit: int = _OUTPUT_LIMIT, mount: str = "") -> Step:
         self._count += 1
         name = f"{self.id}-{self._count}"
         args = [
@@ -170,7 +194,8 @@ class CleanMachine:
             "--volume", f"{self.id}:/work", "--workdir", "/work/project" if self._count > 1 else "/",
             "--env", "HOME=/work/home", "--env", "PIP_NO_CACHE_DIR=1", "--env", "PYTHONDONTWRITEBYTECODE=1",
         ]
-        args += ["--cap-add", "CHOWN"] if root else ["--user", USER]
+        args += ["--cap-add", "CHOWN", "--cap-add", "FOWNER", "--cap-add", "DAC_OVERRIDE"] if root else ["--user", USER]
+        args += ["--volume", mount] if mount else []
         args += ["-i"] if stdin is not None else []
         started = time.monotonic()
         try:
@@ -196,8 +221,31 @@ class CleanMachine:
         except (OSError, subprocess.SubprocessError) as error:
             raise TrialError(f"Docker isn't available: {error}") from error
 
+    def _volume_exists(self, name: str) -> bool:
+        return subprocess.run(["docker", "volume", "inspect", name], capture_output=True, timeout=60).returncode == 0
+
+    def _forget_old_stores(self) -> None:
+        listed = subprocess.run(
+            ["docker", "volume", "ls", "--filter", "label=taster-kept=1", "--format", '{{.Name}} {{.Label "made"}}'],
+            capture_output=True, text=True, timeout=60,
+        ).stdout
+        for line in listed.splitlines():
+            name, _, made = line.partition(" ")
+            if not made.isdigit() or time.time() - int(made) > KEEP_SECONDS:
+                subprocess.run(["docker", "volume", "rm", name], capture_output=True, timeout=60)
+
     def _names(self) -> list[str]:
         return [f"{self.id}-{n}" for n in range(1, self._count + 1)]
+
+
+@contextmanager
+def _one_at_a_time():
+    """Two runs at once must not fill the same store together."""
+    folder = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "taster"
+    folder.mkdir(parents=True, exist_ok=True)
+    with (folder / "lock").open("w") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        yield
 
 
 def key(name: str) -> str:

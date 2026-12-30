@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import io
 import os
 import re
@@ -61,6 +62,14 @@ class Project:
                 dirs[:] = [d for d in dirs if d not in _SKIP_DIRS]
                 names += [str((Path(folder) / f).relative_to(self.root)) for f in files]
         return sorted(n for n in names if not _SECRET.search(n) or _SECRET_OK.search(n))
+
+    def shape(self) -> bytes:
+        """Everything that decides what installing the project gives: the setup files, and which files exist."""
+        parts = ["\n".join(self.files()).encode("utf-8", "surrogateescape")]
+        for name in ("pyproject.toml", "requirements.txt", "setup.py", "setup.cfg", "uv.lock", "poetry.lock"):
+            path = self.root / name
+            parts.append(path.read_bytes() if path.is_file() else b"")
+        return hashlib.sha256(b"\0".join(hashlib.sha256(p).digest() for p in parts)).digest()
 
     def tar(self) -> bytes:
         buffer = io.BytesIO()
