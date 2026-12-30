@@ -1,0 +1,82 @@
+"""Hand the change over: a branch with one new line, and a pull request that carries the evidence."""
+
+from __future__ import annotations
+
+import re
+import subprocess
+import tempfile
+from dataclasses import replace
+from pathlib import Path
+
+from .agent import ADD, REFUSE, Report
+from .checks import ASK, BLOCK
+from .project import Project
+
+_MARK = {BLOCK: "✗", ASK: "?", "note": "✓"}
+_WORD = {ADD: "Add it", REFUSE: "Don't add it", "ask": "Your call"}
+
+
+class PullError(Exception):
+    """Git or GitHub refused the change."""
+
+
+def body(report: Report) -> str:
+    """The evidence as Markdown. Text that came from outside is flattened so it can't add its own layout."""
+    lines = [f"**{_WORD[report.verdict]}.** {_flat(report.headline)}", ""]
+    if report.requirement and report.verdict == ADD:
+        lines += [f"Adds `{report.requirement}`. Tests before: {report.tests_before}, after: {report.tests_after}.", ""]
+    lines += ["| | What was found | Source |", "|---|---|---|"]
+    lines += [f"| {_MARK[f.level]} | {_flat(f.text)} | {f'[{f.source}]({f.link})' if f.link else f.source} |" for f in report.findings]
+    if report.skipped:
+        lines += ["", "**Versions turned down on the way**", *[f"- {_flat(s)}" for s in report.skipped]]
+    brings = [p for p in report.packages]
+    if brings:
+        lines += ["", f"<details><summary>{len(brings)} packages come with it</summary>", "", *[f"- `{p.pin}`" for p in brings], "", "</details>"]
+    lines += ["", "What this doesn't show: a package can still misbehave later, when its functions are called."]
+    return "\n".join(lines) + "\n"
+
+
+def make_branch(project: Project, report: Report) -> str:
+    """Commit the new line on its own branch, in a separate working folder, so open work isn't touched."""
+    if report.verdict != ADD:
+        raise PullError("only a library that passed gets a branch")
+    root = Path(_git(project.root, "rev-parse", "--show-toplevel"))
+    inside = project.root.relative_to(root)
+    branch = "taster/add-" + re.sub(r"[^a-z0-9.]+", "-", re.split(r"[\[<>=!~]", report.requirement)[0].lower())
+    with tempfile.TemporaryDirectory(prefix="taster-") as folder:
+        tree = Path(folder) / "tree"
+        _git(root, "worktree", "add", "--quiet", "-b", branch, str(tree), "HEAD")
+        try:
+            changed = replace(project, root=tree / inside).add_dependency(report.requirement)
+            _git(tree / inside, "add", "--", changed)
+            _git(tree / inside, "commit", "--quiet", "-m", f"Add {report.requirement}")
+        except BaseException:
+            _git(root, "worktree", "remove", "--force", str(tree))
+            _git(root, "branch", "-D", branch)
+            raise
+        _git(root, "worktree", "remove", "--force", str(tree))
+    return branch
+
+
+def open_pull_request(project: Project, report: Report, branch: str) -> str:
+    _git(project.root, "push", "--quiet", "-u", "origin", branch)
+    return _call(["gh", "pr", "create", "--head", branch, "--title", f"Add {report.requirement}", "--body-file", "-"],
+                 project.root, body(report)).splitlines()[-1]
+
+
+def _git(folder: Path, *args: str) -> str:
+    return _call(["git", *args], folder)
+
+
+def _call(command: list[str], folder: Path, text: str | None = None) -> str:
+    try:
+        done = subprocess.run(command, cwd=folder, input=text, capture_output=True, text=True, timeout=120)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise PullError(f"{command[0]} didn't run: {error}") from error
+    if done.returncode:
+        raise PullError(f"{' '.join(command[:3])} failed: {done.stderr.strip()[-300:]}")
+    return done.stdout.strip()
+
+
+def _flat(text: str) -> str:
+    return re.sub(r"[|<>`\[\]]", " ", " ".join(text.split()))

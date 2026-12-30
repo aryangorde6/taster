@@ -89,7 +89,10 @@ class Project:
             return self.manifest
         before = tomllib.loads(text)
         new = _insert_dependency(text, requirement)
-        after = tomllib.loads(new)
+        try:
+            after = tomllib.loads(new)
+        except tomllib.TOMLDecodeError as error:
+            raise ProjectError("couldn't add the requirement to pyproject.toml cleanly") from error
         expected = before["project"]["dependencies"] + [requirement]
         if after["project"]["dependencies"] != expected:
             raise ProjectError("couldn't add the requirement to pyproject.toml without changing something else")
@@ -107,31 +110,36 @@ def _insert_dependency(text: str, requirement: str) -> str:
     start = re.compile(r"(?m)^dependencies[ \t]*=[ \t]*\[").search(text, section.end())
     if not start:
         raise ProjectError("dependencies isn't a plain list in pyproject.toml")
-    end = _closing_bracket(text, start.end())
+    end, last, comma = _scan_list(text, start.end())
     body = text[start.end():end]
-    if "\n" in body:
-        lines = body.rstrip().rstrip(",")
-        indent = re.search(r"\n([ \t]+)\S", body)
-        pad = indent.group(1) if indent else "    "
-        return f'{text[:start.end()]}{lines}{"," if lines.strip() else ""}\n{pad}"{requirement}",\n{text[end:]}'
-    inner = body.strip().rstrip(",")
-    return f'{text[:start.end()]}{inner + ", " if inner else ""}"{requirement}"{text[end:]}'
+    if last is None:  # an empty list
+        return f'{text[:start.end()]}"{requirement}"{text[end:]}'
+    text = text if comma else text[:last] + "," + text[last:]
+    end += 0 if comma else 1
+    if "\n" not in body:
+        return f'{text[:end].rstrip().rstrip(",")}, "{requirement}"{text[end:]}'
+    pad = re.search(r"\n([ \t]*)[\"']", body)
+    head = text[:end].rstrip()
+    return f'{head}\n{pad.group(1) if pad else "    "}"{requirement}",\n{text[end:]}'
 
 
-def _closing_bracket(text: str, i: int) -> int:
-    """Index of the list's closing bracket, ignoring brackets inside strings and comments."""
-    quote = ""
+def _scan_list(text: str, i: int) -> tuple[int, int | None, bool]:
+    """Where the list closes, where its last string ends, and whether a comma follows that string."""
+    quote, last, comma = "", None, False
     while i < len(text):
         c = text[i]
         if quote:
-            quote = "" if c == quote else quote
+            if c == quote:
+                quote, last, comma = "", i + 1, False
         elif c in "\"'":
             quote = c
+        elif c == ",":
+            comma = True
         elif c == "#":
             i = text.find("\n", i)
             if i < 0:
                 break
         elif c == "]":
-            return i
+            return i, last, comma
         i += 1
     raise ProjectError("the dependencies list in pyproject.toml never closes")

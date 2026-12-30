@@ -53,6 +53,7 @@ class Package:
     name: str
     version: str
     replaces: str = ""  # the version the project had before, if any
+    links: tuple[str, ...] = ()  # the web addresses its own metadata gives
 
     @property
     def pin(self) -> str:
@@ -102,22 +103,24 @@ class CleanMachine:
     def test(self, command: str, timeout: int = 420) -> Step:
         return self._run(f". /work/venv/bin/activate && {command}", timeout=timeout)
 
-    def resolve(self, requirement: str) -> tuple[list[Package], Step]:
+    def resolve(self, *requirements: str) -> tuple[list[Package], Step]:
         """What pip would add or change. Reads package metadata only; installs nothing."""
         step = self._run(
             ". /work/venv/bin/activate && pip list --format json --disable-pip-version-check && echo TASTER-SPLIT && "
             "pip install --dry-run --quiet --disable-pip-version-check --only-binary :all: --report - "
-            f"-- {shlex.quote(requirement)}",
+            f"-- {' '.join(shlex.quote(r) for r in requirements)}",
             network=True, timeout=180, limit=20_000_000,
         )
         if not step.ok:
             return [], step
         before, _, report = step.output.partition("TASTER-SPLIT")
-        have = {_key(p["name"]): p["version"] for p in _first_json(before)}
-        found = [
-            Package(i["metadata"]["name"], i["metadata"]["version"], have.get(_key(i["metadata"]["name"]), ""))
-            for i in _first_json(report)["install"]
-        ]
+        have = {key(p["name"]): p["version"] for p in _first_json(before)}
+        found = []
+        for item in _first_json(report)["install"]:
+            meta = item["metadata"]
+            links = [u.split(",", 1)[-1].strip() for u in meta.get("project_url", [])] + [meta.get("home_page") or ""]
+            links = tuple(u for u in links if u.startswith(("https://", "http://")))
+            found.append(Package(meta["name"], meta["version"], have.get(key(meta["name"]), ""), links))
         return found, step
 
     def install(self, packages: list[Package]) -> Step:
@@ -197,7 +200,7 @@ class CleanMachine:
         return [f"{self.id}-{n}" for n in range(1, self._count + 1)]
 
 
-def _key(name: str) -> str:
+def key(name: str) -> str:
     return re.sub(r"[-_.]+", "-", name).lower()
 
 
