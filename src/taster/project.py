@@ -29,7 +29,7 @@ class Project:
     install: str  # shell command, run on the clean machine from the project folder
     test: str
     manifest: str  # the file a new dependency is written to
-    committed: str | None = None  # that file as last committed, used instead of the one on disk when set
+    snapshot: tuple[tuple[str, bytes, int], ...] | None = None  # (path, content, mode) of the last commit, used instead of the disk
 
     @classmethod
     def load(cls, root: Path, install: str | None = None, test: str | None = None) -> "Project":
@@ -50,21 +50,37 @@ class Project:
         raise ProjectError("no [project] dependencies in pyproject.toml, and no requirements.txt")
 
     def as_committed(self) -> "Project":
-        """The same project, with its list of libraries as last committed. Anything added since isn't trusted yet."""
+        """The project as last committed. What an agent wrote since may already need the library being judged."""
         try:
-            done = subprocess.run(["git", "-C", str(self.root), "show", f"HEAD:./{self.manifest}"], capture_output=True, timeout=30)
+            done = subprocess.run(["git", "-C", str(self.root), "archive", "--format=tar", "HEAD", "."], capture_output=True, timeout=60)
         except (OSError, subprocess.SubprocessError):
             return self
-        return replace(self, committed=done.stdout.decode("utf-8")) if done.returncode == 0 else self
+        if done.returncode:
+            return self
+        with tarfile.open(fileobj=io.BytesIO(done.stdout)) as archive:
+            files = tuple(
+                (m.name.removeprefix("./"), archive.extractfile(m).read(), 0o755 if m.mode & 0o100 else 0o644)
+                for m in archive.getmembers() if m.isfile() and _may_travel(m.name)
+            )
+        return replace(self, snapshot=files) if any(name == self.manifest for name, _, _ in files) else self
 
     def manifest_text(self) -> str:
-        return self.committed if self.committed is not None else (self.root / self.manifest).read_text(encoding="utf-8")
+        return self._contents()[self.manifest][0].decode("utf-8") if self.snapshot else (self.root / self.manifest).read_text(encoding="utf-8")
 
-    def _read(self, name: str) -> bytes:
-        return self.manifest_text().encode() if name == self.manifest else (self.root / name).read_bytes()
+    def _contents(self) -> dict[str, tuple[bytes, int]]:
+        if self.snapshot is not None:
+            return {name: (data, mode) for name, data, mode in self.snapshot}
+        found = {}
+        for name in self.files():
+            path = self.root / name
+            if not path.is_symlink() and path.is_file():
+                found[name] = (path.read_bytes(), 0o755 if os.access(path, os.X_OK) else 0o644)
+        return found
 
     def files(self) -> list[str]:
         """Paths to copy: what git tracks, or every file when it isn't a git repo. Secrets are left out."""
+        if self.snapshot is not None:
+            return sorted(name for name, _, _ in self.snapshot)
         try:
             out = subprocess.run(
                 ["git", "-C", str(self.root), "ls-files", "-z"], capture_output=True, check=True, timeout=30
@@ -76,30 +92,24 @@ class Project:
             for folder, dirs, files in os.walk(self.root):
                 dirs[:] = [d for d in dirs if d not in _SKIP_DIRS]
                 names += [str((Path(folder) / f).relative_to(self.root)) for f in files]
-        return sorted(n for n in names if not _SECRET.search(n) or _SECRET_OK.search(n))
+        return sorted(n for n in names if _may_travel(n))
 
     def shape(self) -> bytes:
         """Everything that decides what installing the project gives: the setup files, and which files exist."""
-        parts = ["\n".join(self.files()).encode("utf-8", "surrogateescape")]
-        for name in ("pyproject.toml", "requirements.txt", "setup.py", "setup.cfg", "uv.lock", "poetry.lock"):
-            parts.append(self._read(name) if (self.root / name).is_file() else b"")
+        contents = self._contents()
+        parts = ["\n".join(sorted(contents)).encode("utf-8", "surrogateescape")]
+        parts += [contents.get(name, (b"", 0))[0] for name in ("pyproject.toml", "requirements.txt", "setup.py", "setup.cfg", "uv.lock", "poetry.lock")]
         return hashlib.sha256(b"\0".join(hashlib.sha256(p).digest() for p in parts)).digest()
 
     def tar(self) -> bytes:
+        contents = self._contents()
+        if sum(len(data) for data, _ in contents.values()) > MAX_PROJECT_BYTES:
+            raise ProjectError("the project is larger than 200 MB")
         buffer = io.BytesIO()
-        total = 0
         with tarfile.open(fileobj=buffer, mode="w") as archive:
-            for name in self.files():
-                path = self.root / name
-                if path.is_symlink() or not path.is_file():
-                    continue
-                total += path.stat().st_size
-                if total > MAX_PROJECT_BYTES:
-                    raise ProjectError("the project is larger than 200 MB")
-                data = self._read(name)
+            for name, (data, mode) in contents.items():
                 info = tarfile.TarInfo(name)
-                info.size = len(data)
-                info.mode = 0o755 if os.access(path, os.X_OK) else 0o644
+                info.size, info.mode = len(data), mode
                 archive.addfile(info, io.BytesIO(data))
         return buffer.getvalue()
 
@@ -124,6 +134,10 @@ class Project:
             raise ProjectError("adding the requirement would have changed other settings")
         path.write_text(new, encoding="utf-8")
         return self.manifest
+
+
+def _may_travel(name: str) -> bool:
+    return not _SECRET.search(name) or bool(_SECRET_OK.search(name))
 
 
 def _insert_dependency(text: str, requirement: str) -> str:

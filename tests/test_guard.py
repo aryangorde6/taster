@@ -28,6 +28,11 @@ from taster.trial import Package
     ("uv run --with=x python app.py", ["x"]),
     ("uv run pytest --with x", []),
     ("echo $(pip install x)", ["x"]),
+    ("pip install -e '.[test]' 2>&1 | tail -8 && python -m pytest 2>&1 | tail", []),
+    ("pip install -q x 2>/dev/null >log.txt; pip install y &> out", ["x", "y"]),
+    ("pip install 'x>2' < /dev/null", ["x>2"]),
+    ("cat > README.md <<'EOF'\nRun `pip install z`, it's easy\nEOF\npip install x", ["x"]),
+    ("python3 - <<'E'\nprint('pip install z')\nE", []),
 ])
 def test_what_a_command_would_add(command, found):
     assert libraries(command) == found
@@ -35,7 +40,7 @@ def test_what_a_command_would_add(command, found):
 
 @pytest.mark.parametrize("command", [
     "pip install git+https://github.com/o/r", "pip install x @ https://e.com/x.whl", "pip install --index-url https://e.com/simple x",
-    "pip install ./x.whl y.tar.gz", "pip install $LIB", "bash -c 'pip install x'", "uv run --with-requirements r.txt a.py", "pip install 'x",
+    "pip install ./x.whl y.tar.gz", "pip install $LIB", "bash -c 'pip install x'", "uv run --with-requirements r.txt a.py", "bash <<'E'\npip install x\nE", "pip install 'x",
 ])
 def test_installs_that_cannot_be_checked_are_stopped(command):
     with pytest.raises(Unclear):
@@ -80,7 +85,7 @@ def test_a_safer_version_is_offered_and_then_let_through_without_a_second_trial(
     consider, asked = judge(ADD, "ok", "lib>=2", skipped=["lib==1 has a hole"])
     memory = Memory(tmp_path / "answers.json")
     decision, text = decided(answer(bash(small_project, "pip install lib==1"), consider, memory))
-    assert decision == "deny" and "lib>=2" in text and "instead" in text
+    assert decision == "deny" and "lib>=2" in text and "instead" in text and "lib==1 has a hole" in text
     decision, _ = decided(answer(bash(small_project, "pip install 'lib>=2'"), consider, memory))
     assert decision is None and asked == ["lib==1"]
 
@@ -135,9 +140,28 @@ def test_a_library_slipped_into_the_project_file_is_caught_when_the_project_is_i
     assert decided(answer(bash(repo, command), consider))[0] == "deny" and asked == ["lib>=1"]
 
 
-def test_the_trial_starts_from_the_committed_list(repo):
+@pytest.mark.parametrize("command", [
+    """sed -i 's/"idna>=3",/"idna>=3", "lib",/' pyproject.toml && .venv/bin/pip install -e ".[test]" 2>&1 | tail""",
+    "python3 - <<'E'\nfrom pathlib import Path\nPath('pyproject.toml').write_text('x')\nE\npip install -e .",
+    "echo lib >> requirements.txt; pip install -r requirements.txt",
+])
+def test_changing_the_file_and_installing_it_in_one_command_is_stopped(small_project, command):
+    decision, text = decided(answer(bash(small_project, command), None))
+    assert decision == "deny" and "two separate commands" in text
+
+
+def test_a_command_that_got_past_is_caught_right_after_it_ran(repo):
+    after = {**bash(repo, "make deps"), "hook_event_name": "PostToolUse"}
+    reply = answer(after, judge(REFUSE, "it has a hole")[0])
+    assert reply["decision"] == "block" and "it has a hole" in reply["reason"]
+    assert answer(after, judge(ADD)[0]) is None and answer(after, judge(ASK_PERSON)[0]) is None
+
+
+def test_the_trial_starts_from_the_last_commit(repo):
+    (repo / "tests" / "test_new.py").write_text("import lib")  # what the agent wrote since needs the library itself
+
     def consider(project, want):
-        assert "lib" not in project.manifest_text() and b'"lib>=1"' not in project.tar()
+        assert "lib" not in project.manifest_text() and b'"lib>=1"' not in project.tar() and "tests/test_new.py" not in project.files()
         return Report(want, "shop", REFUSE, "no")
 
     assert decided(answer(bash(repo, "uv sync"), consider))[0] == "deny"
@@ -198,6 +222,7 @@ def test_protect_adds_the_guard_once_and_keeps_other_settings(tmp_path):
     guard.protect(tmp_path)
     settings = json.loads(once)
     assert path.read_text() == once and settings["model"] == "x" and len(settings["hooks"]["Stop"]) == 2
+    assert settings["hooks"]["PostToolUse"][0]["matcher"] == "Bash"
     assert settings["hooks"]["PreToolUse"][0]["hooks"][0]["onFailure"] == "block"
     path.write_text("[]")
     with pytest.raises(ProjectError):

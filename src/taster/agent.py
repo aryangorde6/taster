@@ -66,9 +66,6 @@ class Taster:
                             Finding(ASK, "Clean machine", step.tail(6)))
             before = self._time(report, "Run the project's tests as they are", lambda: machine.test(self.project.test))
             report.tests_before = before.passed
-            if not before.ok:
-                return _end(report, ASK_PERSON, "The project's own tests fail before the library goes in, so a new failure couldn't be seen",
-                            Finding(ASK, "Clean machine", before.tail(6)))
 
             asked, floors = want, {}
             for _ in range(MAX_TRIES):
@@ -96,6 +93,9 @@ class Taster:
             else:
                 return _end(report, REFUSE, f"No version of {name} without a serious security hole after {MAX_TRIES} tries")
 
+            if not before.ok:  # the three services had nothing against it, but a trial would show nothing
+                return _end(report, ASK_PERSON, "The project's own tests fail before the library goes in, so a new failure couldn't be seen",
+                            Finding(ASK, "Clean machine", before.tail(6)))
             step = self._time(report, f"Install {main.pin} with the network off", lambda: machine.install(packages))
             if not step.ok:
                 return _end(report, REFUSE, f"{main.pin} doesn't install next to this project", Finding(BLOCK, "Clean machine", step.tail(6)))

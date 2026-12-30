@@ -115,7 +115,9 @@ def test_breaking_the_projects_tests_is_refused(small_project):
 
 def test_a_project_that_already_fails_cannot_be_judged(small_project):
     report, machine = run(small_project, FakeMachine(tests=[Step(False, 1, "1 failed")]))
-    assert report.verdict == ASK_PERSON and not machine.asked
+    assert report.verdict == ASK_PERSON and not machine.installed
+    services = FakeServices({("lib", "1.0"): [hole("GHSA-1", "HIGH")]})  # but a serious hole is still a no
+    assert run(small_project, FakeMachine(tests=[Step(False, 1, "1 failed")]), services)[0].verdict == REFUSE
 
 
 def test_changing_a_version_the_project_has_needs_a_person(small_project):

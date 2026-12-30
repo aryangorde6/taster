@@ -26,7 +26,8 @@ from .trial import TrialError, key
 AT_ONCE = 3
 REMEMBER_SECONDS = 24 * 3600
 MANIFESTS = re.compile(r"^(pyproject\.toml|requirements[\w.-]*\.txt)$")
-_ENDS = {";", "&&", "||", "|", "&", "(", ")", "\n"}
+_HEREDOC = re.compile(r"<<-?[ \t]*(['\"]?)(\w+)\1([^\n]*)\n(.*?)\n[ \t]*\2(?=\n|$)", re.S)
+_WRITES = re.compile(r"\bsed\s+[^\n;|]*-i|>\s*['\"]?[\w./-]*(pyproject\.toml|requirements)|\btee\b|write_text|\bopen\(|\.write\(|\bpatch\b|git apply|perl\s+-\S*i")
 _ADDS = re.compile(r"\b(pip3?|uv|poetry|pdm|pipenv)\b[^\n;&|]*(\b(install|add)\b|\s--with\b)")
 _NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*(\[[^\]]*\])?\s*([<>=!~]=?=?[^;]*)?$")
 # Options that take a value, so the value isn't read as a library.
@@ -52,17 +53,28 @@ def libraries(command: str) -> list[str]:
     """The libraries a shell command would add, by name. Files and the project itself are not counted here."""
     if not _ADDS.search(command):
         return []
+    for body in _HEREDOC.finditer(command):  # a script fed to a shell runs; any other text is only text
+        line = command[command.rfind("\n", 0, body.start()) + 1:body.start()]
+        if re.search(r"\b(ba|z|da)?sh\b", line) and _ADDS.search(body[4]):
+            raise Unclear("the install is inside a script")
+    command = _HEREDOC.sub(lambda m: m[3], command)
     try:
-        lexer = shlex.shlex(command.replace("\\\n", " ").replace("\n", " ; "), posix=True, punctuation_chars=";&|()")
+        lexer = shlex.shlex(command.replace("\\\n", " ").replace("\n", " ; "), posix=True, punctuation_chars=";&|()<>")
         lexer.whitespace_split = True
         words = list(lexer)
     except ValueError as error:
         raise Unclear("the command couldn't be read") from error
-    found, part = [], []
+    found, part, skip = [], [], False
     for word in [*words, ";"]:
-        if word in _ENDS or set(word) <= set(";&|()"):
+        if set(word) <= set(";&|()<>") and set(word) & set("<>"):  # a redirection: drop its number and its target
+            if part and part[-1].isdigit():
+                part.pop()
+            skip = True
+        elif skip and not set(word) <= set(";&|()"):
+            skip = False
+        elif set(word) <= set(";&|()"):
             found += _from_part(part)
-            part = []
+            part, skip = [], False
         else:
             part.append(word)
     if not found and re.search(r"(\$\(|`|\beval\b|\b(ba|z)?sh\s+-c\b|\bxargs\b)", command):
@@ -164,18 +176,20 @@ def _new_lines(name: str, now: str, committed: str) -> list[str]:
 
 def answer(event: dict, consider: Callable[[Project, str], Report], memory: "Memory | None" = None) -> dict | None:
     """The reply for one event: None to let it through untouched, or a decision with the reason."""
-    stopping = event.get("hook_event_name") == "Stop"
-    tool_input = event.get("tool_input") or {}
+    late = event.get("hook_event_name") in ("PostToolUse", "Stop")  # a look at the result, not at a plan
+    tool_input = {} if late else event.get("tool_input") or {}
     command = tool_input.get("command", "")
+    itself = bool(command and _ITSELF.search(command))
+    if itself and _WRITES.search(command) and re.search(r"pyproject\.toml|requirements[\w.-]*\.txt", re.sub(r"(-r|--requirement)[ =]?\S+", "", command)):
+        return _reply("deny", "Taster: change the project file and install it in two separate commands, so a new library can be checked in between.")
     try:
         wants = libraries(command) if command else []
-        edit = None if command or stopping else _after_edit(tool_input)
+        edit = _after_edit(tool_input) if tool_input and not command else None
     except Unclear as problem:
         return _reply("deny", f"Taster can't check this install: {problem}. Add libraries by name, in one plain command.")
     except (OSError, UnicodeDecodeError, KeyError) as problem:
         return _reply("ask", f"Taster couldn't read this change to the project's libraries: {type(problem).__name__}")
-    itself = bool(command and _ITSELF.search(command))
-    if not (wants or edit or itself or stopping):
+    if not (wants or edit or itself or late):
         return None
     try:
         project = Project.load(_project_folder((edit[0] if edit else Path(event.get("cwd") or ".")).resolve())).as_committed()
@@ -184,11 +198,11 @@ def answer(event: dict, consider: Callable[[Project, str], Report], memory: "Mem
     committed = project.manifest_text()
     if edit:
         wants = _new_lines(project.manifest, edit[1], committed) if edit[0].name == project.manifest else _new_lines(edit[0].name, edit[1], "")
-    elif itself or stopping:  # libraries may have been written into the project file some other way
+    elif itself or late:  # libraries may have been written into the project file some other way
         wants += _new_lines(project.manifest, (project.root / project.manifest).read_text(encoding="utf-8"), committed)
     have = declared(project.manifest, committed)
     wants = [want for want in dict.fromkeys(wants) if not _covered(want, have)]
-    if len(wants) > AT_ONCE and not stopping:
+    if len(wants) > AT_ONCE and not late:
         return _reply("deny", f"That adds {len(wants)} libraries at once. Add at most {AT_ONCE} at a time, so each one can be tried.")
     refused, unsure, fine, offered = [], [], [], False
     for want in wants:
@@ -202,13 +216,13 @@ def answer(event: dict, consider: Callable[[Project, str], Report], memory: "Mem
         elif verdict != ADD:
             unsure.append(f"{want}: needs a person to decide. {headline}.")
         elif instead:
-            refused.append(f"{want}: not this version. Use {instead!r} instead; Taster has already tried it with this project.")
+            refused.append(f"{want}: not this version. {headline}. Use {instead!r} instead; Taster has already tried it with this project.")
             offered = True
         else:
             fine.append(f"{want}: {headline}.")
     advice = "" if offered else " Don't look for a way around this. Pick another library, write the few lines yourself, or tell the person."
-    if stopping:
-        return _at_the_end(refused, unsure, advice, again=bool(event.get("stop_hook_active")))
+    if late:
+        return _afterwards(event, refused, unsure, advice)
     if refused:
         return _reply("deny", " ".join(refused + unsure) + advice)
     if unsure:
@@ -216,11 +230,15 @@ def answer(event: dict, consider: Callable[[Project, str], Report], memory: "Mem
     return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": "Taster: " + " ".join(fine)}} if fine else None
 
 
-def _at_the_end(refused: list[str], unsure: list[str], advice: str, again: bool) -> dict | None:
-    """The last look, when the agent wants to stop: send it back once over a refused library, then tell the person."""
-    if refused and not again:
-        return {"decision": "block", "reason": "The project file now names a library Taster refuses. Take it out. " + " ".join(refused) + advice}
-    if refused or unsure:
+def _afterwards(event: dict, refused: list[str], unsure: list[str], advice: str) -> dict | None:
+    """After a command, or when the agent wants to stop: send it back over a refused library.
+
+    When it stops a second time with the library still there, the person is told instead, so it can't go round forever.
+    """
+    if refused and not event.get("stop_hook_active"):
+        reason = "The project file now names a library Taster refuses. Take it out of the file and uninstall it. "
+        return {"decision": "block", "reason": reason + " ".join(refused) + advice}
+    if event.get("hook_event_name") == "Stop" and (refused or unsure):
         return {"systemMessage": "Taster: look at this before you commit. " + " ".join(refused + unsure)}
     return None
 
@@ -231,7 +249,7 @@ def _judge(project: Project, want: str, consider: Callable[[Project, str], Repor
         return known
     report = consider(project, want)
     moved = report.verdict == ADD and bool(report.skipped)  # the version asked for was turned down on the way
-    result = (report.verdict, report.headline, report.requirement if moved else "")
+    result = (report.verdict, report.skipped[0] if moved else report.headline, report.requirement if moved else "")
     if memory and all(event.ok for event in report.events) or memory and report.verdict == REFUSE:
         name = _split(want)[0]
         tried = next((p.version for p in report.packages if key(p.name) == key(name)), "")
@@ -274,10 +292,11 @@ def protect(folder: Path) -> Path:
     try:
         settings = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
         hooks = settings.setdefault("hooks", {})
-        before, stop = hooks.setdefault("PreToolUse", []), hooks.setdefault("Stop", [])
+        before, after, stop = (hooks.setdefault(name, []) for name in ("PreToolUse", "PostToolUse", "Stop"))
         if "taster guard" not in json.dumps(hooks):
             run = {"type": "command", "command": "taster guard", "timeout": 300}
             before.append({"matcher": "Bash|Write|Edit|MultiEdit", "hooks": [{**run, "onFailure": "block"}]})
+            after.append({"matcher": "Bash", "hooks": [run]})
             stop.append({"hooks": [run]})
     except (ValueError, AttributeError) as error:
         raise ProjectError(f"{path} isn't settings Taster can add to") from error

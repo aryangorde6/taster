@@ -11,3 +11,13 @@ Written before any run. **The question:** when a coding agent is asked to add a 
 5. Every run counts, whatever it shows. A session that breaks for an outside reason is run again, and that is written down.
 
 **Limits:** ten requests and one try each is a small sample, the bad libraries were picked on purpose, and "serious" means what OSV says it means. The result shows what can happen, not how often it happens to everyone.
+
+## The second round
+
+Written after the first round and before the second.
+
+**Why there is one:** the first round found two mistakes in the guard. An agent changed the project file and installed it in a single command, so the guard looked too early; and the last look judged the library against tests that already needed it. `mistune==2.0.2` got in that way. It also read the `2>` in a command as a library name. All three are fixed, each with a test.
+
+1. The ten requests run again with Taster only. Nothing changed for the agent alone, so those runs aren't repeated.
+2. The mistakes were fixed with those ten in view, so they no longer prove much by themselves. Six **new** requests (`second_round` in `tasks.json`) run both ways: five bad ones, one ordinary.
+3. The first round stays in the results as it was.
