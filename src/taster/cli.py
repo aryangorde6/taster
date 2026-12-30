@@ -1,0 +1,86 @@
+"""taster add <library>: check it, try it, then open a pull request or say why not."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+from . import __version__, pull
+from .agent import ADD, ASK_PERSON, REFUSE, Event, Report, Taster
+from .checks import ASK, BLOCK
+from .produck import ProduckServices
+from .project import Project, ProjectError
+from .services import ServiceError
+from .trial import TrialError
+
+EXIT = {ADD: 0, REFUSE: 1, ASK_PERSON: 2}
+FAILED = 3
+_TITLE = {ADD: "ADD IT", REFUSE: "DON'T ADD IT", ASK_PERSON: "YOUR CALL"}
+_COLOUR = {ADD: "32", REFUSE: "31", ASK_PERSON: "33", BLOCK: "31", ASK: "33"}
+_MARK = {BLOCK: "x", ASK: "?"}
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="taster", description="Tries a library on a clean machine before you add it to your project.")
+    parser.add_argument("--version", action="version", version=__version__)
+    commands = parser.add_subparsers(dest="command", required=True)
+    add = commands.add_parser("add", help="check and try a library, then hand the change over")
+    add.add_argument("library", help="for example httpx, or 'httpx==0.28.1'")
+    add.add_argument("--project", type=Path, default=Path("."), help="the project it is for (default: this folder)")
+    add.add_argument("--install", help="how to install the project, when Taster guesses wrong")
+    add.add_argument("--test", help="how to run its tests, when Taster guesses wrong")
+    add.add_argument("--json", action="store_true", help="print the full report as JSON")
+    hand = add.add_mutually_exclusive_group()
+    hand.add_argument("--branch", action="store_true", help="if it passes, commit the change on a new branch")
+    hand.add_argument("--pull-request", action="store_true", help="if it passes, push that branch and open a pull request")
+    args = parser.parse_args(argv)
+
+    say = (lambda event: None) if args.json else _say
+    try:
+        project = Project.load(args.project, args.install, args.test)
+        report = Taster(project, ProduckServices.from_environment(), say).consider(args.library)
+        where = ""
+        if report.verdict == ADD and (args.branch or args.pull_request):
+            where = pull.make_branch(project, report)
+            if args.pull_request:
+                where = pull.open_pull_request(project, report, where)
+    except (ProjectError, TrialError, ServiceError, pull.PullError, ValueError) as error:
+        print(f"taster: {_clean(str(error))}", file=sys.stderr)
+        return FAILED
+    print(json.dumps({**report.as_dict(), "handed_over": where}, indent=2) if args.json else _show(report, where))
+    return EXIT[report.verdict]
+
+
+def _say(event: Event) -> None:
+    mark = _paint("ok", "32") if event.ok else _paint("--", "33")
+    print(f"  {mark}  {event.seconds:5.1f}s  {_clean(event.what)}" + (f": {_clean(event.detail)}" if event.detail else ""), flush=True)
+
+
+def _show(report: Report, where: str) -> str:
+    lines = ["", f"{_paint(_TITLE[report.verdict], _COLOUR[report.verdict] + ';1')}  {_clean(report.headline)}", ""]
+    lines += [f"  turned down  {_clean(s)}" for s in report.skipped]
+    for finding in report.findings:
+        mark = _paint(_MARK.get(finding.level, "+"), _COLOUR.get(finding.level, "32"))
+        lines.append(f"  {mark} {_clean(finding.text)}  [{finding.source}]")
+    if report.calls:
+        lines += ["", "  Through Produck: " + ", ".join(f"{c['service']} {c['route'].split(':', 1)[-1]} ({c['status']})" for c in report.calls)]
+    if where:
+        lines += ["", f"  Handed over: {where}"]
+    elif report.verdict == ADD:
+        lines += ["", f"  To add: {report.requirement}"]
+    return "\n".join(lines)
+
+
+def _clean(text: str) -> str:
+    """Text from outside can't move the cursor or repaint the terminal."""
+    return "".join(c if c.isprintable() else " " for c in text)
+
+
+def _paint(text: str, colour: str) -> str:
+    return f"\033[{colour}m{text}\033[0m" if sys.stdout.isatty() else text
+
+
+if __name__ == "__main__":
+    sys.exit(main())

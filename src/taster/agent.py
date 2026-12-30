@@ -40,6 +40,7 @@ class Report:
     tests_before: int | None = None
     tests_after: int | None = None
     events: list[Event] = field(default_factory=list)
+    calls: list[dict] = field(default_factory=list)  # what went through Produck
 
     as_dict = asdict
 
@@ -56,6 +57,7 @@ class Taster:
         if not parsed:
             raise ValueError(f"{want!r} isn't a library name with an optional version")
         name, extras = parsed[1], parsed[2] or ""
+        report.calls = getattr(self.services, "calls", report.calls)
         with self.machine() as machine:
             machine.load(self.project)
             step = self._time(report, "Install the project on a clean machine", lambda: machine.install_project(self.project.install))
@@ -121,7 +123,10 @@ class Taster:
         def health() -> list[Finding]:
             if repo is None:
                 return [Finding(ASK, "GitHub", f"{main.name} doesn't say where its code is", page, main.name)]
-            return checks.repository(main, self.services.repository(*repo))
+            record = self.services.repository(*repo)
+            if record is None:
+                return [Finding(ASK, "GitHub", f"{main.name} points to a repository that isn't there: {'/'.join(repo)}", page, main.name)]
+            return checks.repository(main, record)
 
         def docs() -> list[Finding]:
             status, text = self.services.page(page)
@@ -142,7 +147,8 @@ class Taster:
             found, ok, detail = job(), True, ""
         except ServiceError as error:
             detail, ok = error.message, False
-            found = [Finding(ASK, source, f"{source} didn't answer after {error.attempts} tries, so this part isn't known: {error.message}")]
+            tries = "1 try" if error.attempts == 1 else f"{error.attempts} tries"
+            found = [Finding(ASK, source, f"{source} gave no answer after {tries}, so this part isn't known: {error.message}")]
         self._event(report, Event(f"{what} ({source})", ok, time.monotonic() - started, detail))
         return found
 

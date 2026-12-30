@@ -60,7 +60,14 @@ class Router:
         result = self._ask("tools/call", {"name": name, "arguments": {"code": code}})
         text = "\n".join(part.get("text", "") for part in result.get("content", []) if part.get("type") == "text")
         if result.get("isError"):
-            raise ServiceError("Produck", self._hide(text)[:300] or f"{name} failed")
+            try:
+                reply = json.loads(text)
+            except ValueError:
+                reply = {}
+            if isinstance(reply, dict) and not reply.get("error") and reply.get("result") is not None:
+                return reply  # the script worked; it's the service behind it that answered with an error status
+            message = str(reply.get("error") or text) if isinstance(reply, dict) else text
+            raise ServiceError("Produck", self._hide(message)[:300] or f"{name} failed")
         if "structuredContent" in result:
             return result["structuredContent"]
         try:

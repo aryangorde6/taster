@@ -94,3 +94,13 @@ def test_event_streams_are_read(server):
 def test_plain_http_is_refused():
     with pytest.raises(ServiceError):
         Router("k", "http://example.com/mcp")
+
+
+def test_a_service_error_status_comes_back_as_an_answer(server):
+    router, script, _, _ = server
+    script.append((200, {}, answer('{"result": {"status": 403}, "error": null}', error=True)))
+    assert router.execute("x")["result"] == {"status": 403}
+    script.append((200, {}, answer('{"result": null, "error": "boom"}', error=True)))
+    with pytest.raises(ServiceError) as error:
+        router.execute("x")
+    assert error.value.message == "boom"

@@ -1,0 +1,163 @@
+"""OSV, GitHub and Firecrawl, all reached through Produck's search and execute.
+
+`search` tells which routes exist and can be used right now. `execute` calls them, several at once.
+When a route is refused (a shared rate limit, say), the next route that answers the same question is used.
+"""
+
+from __future__ import annotations
+
+import json
+import threading
+import time
+from collections.abc import Callable
+
+from .router import Router
+from .services import ServiceError
+
+# What Taster needs to know, and the routes that can answer it, best first.
+ROUTES = {
+    "holes": ["osv:post:/v1/query"],
+    "repository": ["github:get:/repos/{owner}/{repo}", "github:get:/search/repositories"],
+    "page": ["firecrawl:post:/scrape"],
+}
+SERVICE = {"holes": "OSV", "repository": "GitHub", "page": "Firecrawl"}
+TRIES = 3
+_BUSY = {408, 425, 429, 500, 502, 503, 504}
+_PAGE_LIMIT = 60_000
+
+_FIND = """async () => {
+  const wanted = %s;
+  return Promise.all(wanted.map(async id => {
+    const route = await produck.getRoute(id).catch(() => null);
+    return [id, route ? route.auth_status : "missing"];
+  }));
+}"""
+
+# One run looks up every package, follows OSV's pages, and brings back only the fields the checks use.
+_HOLES = """async () => {
+  const packages = %s, route_id = %s;
+  const keep = v => ({
+    id: v.id, aliases: v.aliases || [], summary: v.summary || "", withdrawn: v.withdrawn || null,
+    database_specific: { severity: (v.database_specific || {}).severity || null },
+    affected: (v.affected || []).map(a => ({
+      package: { name: (a.package || {}).name || "" },
+      ranges: (a.ranges || []).filter(r => r.type === "ECOSYSTEM").map(r => ({ type: r.type, events: r.events })),
+    })),
+  });
+  return Promise.all(packages.map(async ([name, version]) => {
+    const vulns = [];
+    let page_token;
+    for (let page = 0; page < 10; page++) {
+      const body = { package: { name, ecosystem: "PyPI" }, version, ...(page_token ? { page_token } : {}) };
+      const reply = await produck.call({ route_id, body });
+      if (reply.status !== 200 || reply.body_truncated) return { name, version, status: reply.body_truncated ? 502 : reply.status };
+      vulns.push(...((reply.body || {}).vulns || []).map(keep));
+      page_token = (reply.body || {}).next_page_token;
+      if (!page_token) return { name, version, status: 200, vulns };
+    }
+    return { name, version, status: 502 };
+  }));
+}"""
+
+_REPOSITORY = """async () => {
+  const owner = %s, repo = %s, route_id = %s;
+  const bySearch = route_id.endsWith("/search/repositories");
+  const reply = await produck.call(bySearch
+    ? { route_id, query: { q: `repo:${owner}/${repo}`, per_page: 1 } }
+    : { route_id, path_params: { owner, repo } });
+  const found = bySearch ? ((reply.body || {}).items || [])[0] : reply.body;
+  if (reply.status !== 200 || !found) return { status: bySearch && reply.status === 422 ? 404 : reply.status === 200 ? 404 : reply.status };
+  return { status: 200, record: {
+    html_url: found.html_url, archived: !!found.archived, pushed_at: found.pushed_at,
+    stargazers_count: found.stargazers_count || 0, license: { spdx_id: (found.license || {}).spdx_id || null },
+  } };
+}"""
+
+_PAGE = """async () => {
+  const reply = await produck.call({ route_id: %s, body: { url: %s, formats: ["markdown"], onlyMainContent: true } });
+  const data = (reply.body || {}).data || {}, page = (data.metadata || {}).statusCode || null;
+  // An answer that doesn't say how the page itself replied is no answer: 502 means "try again".
+  return { status: reply.status === 200 && !page ? 502 : reply.status, page, text: (data.markdown || "").slice(0, %d) };
+}"""
+
+
+class ProduckServices:
+    def __init__(self, router: Router, wait: Callable[[float], None] = time.sleep):
+        self.router, self.wait = router, wait
+        self.calls: list[dict] = []  # every call made, for the report
+        self._usable: dict[str, str] | None = None
+        self._lock = threading.Lock()  # the three checks run at once, but routes are looked up once
+
+    @classmethod
+    def from_environment(cls) -> "ProduckServices":
+        return cls(Router.from_environment())
+
+    def connect(self) -> None:
+        """Ask `search` which of the known routes exist and need no further sign-in."""
+        ids = [route for routes in ROUTES.values() for route in routes]
+        self._usable = dict(self._run("search", "Produck", "find routes", _FIND % json.dumps(ids)))
+
+    def holes(self, packages: list[tuple[str, str]]) -> dict[tuple[str, str], list[dict]]:
+        found: dict[tuple[str, str], list[dict]] = {}
+        route = self._routes("holes")[0]
+        for attempt in range(1, TRIES + 1):
+            left = [p for p in packages if p not in found]
+            answers = self._run("execute", "OSV", route, _HOLES % (json.dumps(left), json.dumps(route)))
+            found |= {(a["name"], a["version"]): a["vulns"] for a in answers if a["status"] == 200}
+            failed = [a for a in answers if a["status"] != 200]
+            if not failed:
+                return found
+            if attempt < TRIES:
+                self.wait(2 ** (attempt - 1))
+        raise ServiceError("OSV", f"no answer for {len(failed)} of {len(packages)} packages (status {failed[0]['status']})", attempts=TRIES)
+
+    def repository(self, owner: str, name: str) -> dict | None:
+        reply = self._first("repository", lambda route: _REPOSITORY % (json.dumps(owner), json.dumps(name), json.dumps(route)))
+        return reply.get("record")
+
+    def page(self, url: str) -> tuple[int, str]:
+        reply = self._first("page", lambda route: _PAGE % (json.dumps(route), json.dumps(url), _PAGE_LIMIT))
+        return int(reply.get("page") or reply["status"]), reply.get("text", "")
+
+    # -- plumbing -----------------------------------------------------------------------------
+
+    def _routes(self, need: str) -> list[str]:
+        with self._lock:
+            if self._usable is None:
+                self.connect()
+        states = {route: self._usable.get(route, "missing") for route in ROUTES[need]}
+        ready = [route for route, state in states.items() if state in ("public", "instant", "ready")]
+        if not ready:
+            sign_in = "connect_required" in states.values()
+            raise ServiceError(SERVICE[need], "connect it in Produck's Connections first" if sign_in else "Produck has no route for this now")
+        return ready
+
+    def _first(self, need: str, code: Callable[[str], str]) -> dict:
+        """Try each route in turn. Busy ones get another try; a refusal moves on to the next route."""
+        attempts, status = 0, 0
+        for route in self._routes(need):
+            for again in range(TRIES):
+                attempts += 1
+                reply = self._run("execute", SERVICE[need], route, code(route))
+                status = reply["status"]
+                if status in (200, 404):
+                    return reply
+                if status not in _BUSY:
+                    break
+                if again < TRIES - 1:
+                    self.wait(2 ** again)
+        raise ServiceError(SERVICE[need], f"answered {status}", attempts=attempts)
+
+    def _run(self, tool: str, service: str, route: str, code: str):
+        started = time.monotonic()
+        note = {"tool": tool, "service": service, "route": route, "status": "failed"}
+        self.calls.append(note)
+        try:
+            reply = getattr(self.router, tool)(code)
+        finally:
+            note["seconds"] = round(time.monotonic() - started, 1)
+        if not isinstance(reply, dict) or "result" not in reply or reply.get("error"):
+            raise ServiceError(service, "Produck sent an answer Taster can't read")
+        result = reply["result"]
+        note["status"] = result.get("status", 200) if isinstance(result, dict) else 200
+        return result
