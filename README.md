@@ -135,6 +135,10 @@ Two of these happened for real while building it. For a whole evening GitHub's u
 | The API key is refused | Stops at once and says so. The key never appears in an error or a log |
 | Taster itself crashes while guarding an agent | The command is stopped until a person has looked |
 
+## Tried on real projects
+
+Six of the author's own projects, as copies, none of them made for this: web apps, an agent and a research tool, with 25 to 1,641 tests each. All six installed and ran their tests on the clean machine. That took two fixes: Taster didn't know dependency groups, which four of the six use, and it gave up when a few tests can never pass on a sealed machine. Now it compares before and after instead.
+
 ## What it doesn't do
 
 - It doesn't prove a library is safe. A package can behave on import and misbehave later, or notice that it is being watched.
