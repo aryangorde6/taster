@@ -227,3 +227,9 @@ def test_protect_adds_the_guard_once_and_keeps_other_settings(tmp_path):
     path.write_text("[]")
     with pytest.raises(ProjectError):
         guard.protect(tmp_path)
+
+
+def test_a_version_known_to_be_bad_is_refused_even_when_the_newer_one_is_unsure(small_project):
+    consider, _ = judge(ASK_PERSON, "Firecrawl gave no answer", skipped=["lib==1 has a hole"])
+    decision, text = decided(answer(bash(small_project, "pip install lib==1"), consider))
+    assert decision == "deny" and "lib==1 has a hole" in text and "a person has to decide" in text

@@ -59,7 +59,8 @@ def repository(package: Package, record: dict, now: datetime | None = None) -> l
 
 _GIVEN_UP = re.compile(
     r"no longer (being )?(actively )?(maintained|supported|developed)|\bunmaintained\b|not (actively )?maintained"
-    r"|(project|package|library|module) (is|has been) (now )?(deprecated|abandoned|discontinued|retired)", re.I)
+    r"|(project|package|library|module) (is|has been) (now )?(deprecated|abandoned|discontinued|retired)"
+    r"|(be|is) the last (version|release) of|development (will )?continues? (with|in|at)\b|superseded by", re.I)
 
 
 def page(package: Package, url: str, text: str) -> list[Finding]:

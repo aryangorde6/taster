@@ -21,3 +21,11 @@ Written after the first round and before the second.
 1. The ten requests run again with Taster only. Nothing changed for the agent alone, so those runs aren't repeated.
 2. The mistakes were fixed with those ten in view, so they no longer prove much by themselves. Six **new** requests (`second_round` in `tasks.json`) run both ways: five bad ones, one ordinary.
 3. The first round stays in the results as it was.
+
+## The re-check
+
+Written after the second round and before the re-check.
+
+The second round showed one more mistake: the router cuts very long answers short, and Taster took a cut-off page for no answer. So `rich`, a good library, was left as "your call", and for four old versions the agent was told that a check was unfinished instead of being told about the hole. Long pages are now read from the part that arrives, and a version known to be bad is refused with its reason, whatever else is unknown.
+
+The five sessions this touched (`list`, `order`, `login`, `password`, `stock`) run once more with Taster. They show how the final version behaves. They replace nothing in the first two rounds.

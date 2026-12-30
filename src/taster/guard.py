@@ -250,7 +250,10 @@ def _judge(project: Project, want: str, consider: Callable[[Project, str], Repor
     report = consider(project, want)
     moved = report.verdict == ADD and bool(report.skipped)  # the version asked for was turned down on the way
     result = (report.verdict, report.skipped[0] if moved else report.headline, report.requirement if moved else "")
-    if memory and all(event.ok for event in report.events) or memory and report.verdict == REFUSE:
+    if report.skipped and not moved:  # whatever the newer one turns out to be, the one asked for is known to be bad
+        later = "" if report.verdict == REFUSE else f". A newer version may be fine, but a person has to decide: {report.headline}"
+        result = (REFUSE, report.skipped[0] + later, "")
+    if memory and (report.verdict == REFUSE or all(event.ok for event in report.events)):
         name = _split(want)[0]
         tried = next((p.version for p in report.packages if key(p.name) == key(name)), "")
         memory.put(project, want, result, tried)

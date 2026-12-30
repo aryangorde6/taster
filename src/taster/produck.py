@@ -73,11 +73,27 @@ _REPOSITORY = """async () => {
   } };
 }"""
 
+# A page's file list and version history can be longer than its text, so they are left out. The router still cuts
+# very long answers short, and then the body is unfinished JSON: the page's text is taken from the part that came.
 _PAGE = """async () => {
-  const reply = await produck.call({ route_id: %s, body: { url: %s, formats: ["markdown"], onlyMainContent: true } });
-  const data = (reply.body || {}).data || {}, page = (data.metadata || {}).statusCode || null;
+  const reply = await produck.call({ route_id: %s, body: {
+    url: %s, formats: ["markdown"], onlyMainContent: true, excludeTags: ["#history", "#files", "img", "svg"],
+  } });
+  let text = "", page = null;
+  if (typeof reply.body === "string") {
+    const start = reply.body.search(/"markdown"\\s*:\\s*"/);
+    if (start >= 0) {
+      const cut = reply.body.slice(start).replace(/^"markdown"\\s*:\\s*"/, "").slice(0, %d);
+      text = cut.replace(/\\\\n/g, "\\n").replace(/\\\\(.)/g, "$1");
+      page = text.length > 5000 ? 200 : null;  // a "not found" page is short, so a long one is there
+    }
+  } else {
+    const data = (reply.body || {}).data || {};
+    text = data.markdown || "";
+    page = (data.metadata || {}).statusCode || null;
+  }
   // An answer that doesn't say how the page itself replied is no answer: 502 means "try again".
-  return { status: reply.status === 200 && !page ? 502 : reply.status, page, text: (data.markdown || "").slice(0, %d) };
+  return { status: reply.status === 200 && !page ? 502 : reply.status, page, text: text.slice(0, %d) };
 }"""
 
 
@@ -116,7 +132,7 @@ class ProduckServices:
         return reply.get("record")
 
     def page(self, url: str) -> tuple[int, str]:
-        reply = self._first("page", lambda route: _PAGE % (json.dumps(route), json.dumps(url), _PAGE_LIMIT))
+        reply = self._first("page", lambda route: _PAGE % (json.dumps(route), json.dumps(url), 2 * _PAGE_LIMIT, _PAGE_LIMIT))
         return int(reply.get("page") or reply["status"]), reply.get("text", "")
 
     # -- plumbing -----------------------------------------------------------------------------

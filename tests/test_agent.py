@@ -152,6 +152,8 @@ def test_repository_and_page_findings():
     assert "4.0 years" in checks.repository(Package("lib", "1"), record, now)[0].text
     assert checks.repository(Package("lib", "1"), {**record, "archived": True}, now)[0].level == checks.ASK
     assert "no longer maintained" in checks.page(Package("lib", "1"), "u", "Hi\n**This is no longer maintained**, use x")[0].text
+    assert "last version" in checks.page(Package("lib", "1"), "u", "lib==3.0 will be the last version of lib. Use newlib")[0].text
+    assert checks.page(Package("lib", "1"), "u", "A maintained library. Supports the latest version of Python")[0].level == checks.NOTE
     assert checks.github_repository(Package("a-b", "1", "", ("https://github.com/sponsors/x", "https://github.com/o/docs", "https://github.com/o/a_b.git"))) == ("o", "a_b")
 
 
