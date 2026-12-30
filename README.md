@@ -89,7 +89,7 @@ Routes used: `osv:post:/v1/query`, `github:get:/repos/{owner}/{repo}`, `github:g
 
 ## When something goes wrong
 
-This happened while building it: GitHub's usual route answered 403 on every call, because its limit is shared by everybody on the router. Taster now does this:
+This happened while building it: for a whole evening GitHub's usual route answered 403, because its limit is shared by everybody on the router. Taster now does this:
 
 | Problem | What Taster does |
 |---|---|
