@@ -268,6 +268,24 @@ def _reply(decision: str, reason: str) -> dict:
     return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": decision, "permissionDecisionReason": reason[:4000]}}
 
 
+def protect(folder: Path) -> Path:
+    """Switch the guard on for one project, in Claude Code's project settings. Other settings are kept."""
+    path = folder / ".claude" / "settings.json"
+    try:
+        settings = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+        hooks = settings.setdefault("hooks", {})
+        before, stop = hooks.setdefault("PreToolUse", []), hooks.setdefault("Stop", [])
+        if "taster guard" not in json.dumps(hooks):
+            run = {"type": "command", "command": "taster guard", "timeout": 300}
+            before.append({"matcher": "Bash|Write|Edit|MultiEdit", "hooks": [{**run, "onFailure": "block"}]})
+            stop.append({"hooks": [run]})
+    except (ValueError, AttributeError) as error:
+        raise ProjectError(f"{path} isn't settings Taster can add to") from error
+    path.parent.mkdir(exist_ok=True)
+    path.write_text(json.dumps(settings, indent=2) + "\n", encoding="utf-8")
+    return path
+
+
 class Memory:
     """Answers from the last day, for one project with one list of libraries.
 

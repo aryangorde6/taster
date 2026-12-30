@@ -36,14 +36,18 @@ def main(argv: list[str] | None = None) -> int:
     hand.add_argument("--branch", action="store_true", help="if it passes, commit the change on a new branch")
     hand.add_argument("--pull-request", action="store_true", help="if it passes, push that branch and open a pull request")
     commands.add_parser("guard", help="answer a coding agent's hook: reads one tool call as JSON, replies with a decision")
+    on = commands.add_parser("protect", help="make Claude Code ask Taster before it adds a library to this project")
+    on.add_argument("--project", type=Path, default=Path("."))
     args = parser.parse_args(argv)
     if args.command == "guard":
         return _guard()
+    if args.command == "protect":
+        return _protect(args.project)
 
     say = (lambda event: None) if args.json else _say
     try:
         project = Project.load(args.project, args.install, args.test)
-        report = Taster(project, ProduckServices.from_environment(), say).consider(args.library)
+        report = Taster(project, _services(), say).consider(args.library)
         where = ""
         if report.verdict == ADD and (args.branch or args.pull_request):
             where = pull.make_branch(project, report)
@@ -56,10 +60,27 @@ def main(argv: list[str] | None = None) -> int:
     return EXIT[report.verdict]
 
 
+def _services() -> ProduckServices:
+    """Connected before anything slow starts, so a missing or refused key shows at once."""
+    services = ProduckServices.from_environment()
+    services.connect()
+    return services
+
+
+def _protect(folder: Path) -> int:
+    try:
+        path = guard.protect(folder.resolve())
+    except (ProjectError, OSError) as error:
+        print(f"taster: {_clean(str(error))}", file=sys.stderr)
+        return FAILED
+    print(f"The guard is on: {path}\nStart the agent with PRODUCK_API_KEY set. Take the hooks out of that file to switch it off.")
+    return 0
+
+
 def _guard() -> int:
     """Always exit 0 with a decision. When Taster itself fails, the decision is to ask a person."""
     def consider(project: Project, want: str) -> Report:
-        return Taster(project, ProduckServices.from_environment()).consider(want)
+        return Taster(project, _services()).consider(want)
 
     try:
         reply = guard.answer(json.load(sys.stdin), consider, guard.Memory())

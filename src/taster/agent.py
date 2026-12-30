@@ -118,7 +118,9 @@ class Taster:
         repo = checks.github_repository(main)
 
         def holes() -> list[Finding]:
-            return checks.holes(packages, self.services.holes([(p.name, p.version) for p in packages]))
+            found = checks.holes(packages, self.services.holes([(p.name, p.version) for p in packages]))
+            what = f"{main.pin} has" if len(packages) == 1 else f"None of the {len(packages)} packages it brings has"
+            return found or [Finding(NOTE, "OSV", f"{what} {'no' if len(packages) == 1 else 'a'} known security hole", "https://osv.dev")]
 
         def health() -> list[Finding]:
             if repo is None:
@@ -201,7 +203,7 @@ def _behaviour(probe, main: Package) -> list[Finding]:
         else:
             found.append(Finding(ASK, "Clean machine", f"Just importing it started a program ({item['detail']}), from {item['by']}"))
     for module, error in probe.errors.items():
-        found.append(Finding(ASK, "Clean machine", f"import {module} fails: {error}"))
+        found.append(Finding(ASK, "Clean machine", f"`import {module}` fails: {error}"))
     if not found:
         found.append(Finding(NOTE, "Clean machine", f"Importing {main.name} opened no key files, used no network and started no programs"))
     return found

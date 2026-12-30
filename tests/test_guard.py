@@ -7,6 +7,7 @@ from taster import guard
 from taster.agent import ADD, ASK_PERSON, REFUSE, Report
 from taster.checks import admits
 from taster.guard import Memory, Unclear, answer, libraries
+from taster.project import ProjectError
 from taster.services import ServiceError
 from taster.trial import Package
 
@@ -186,3 +187,18 @@ def test_a_crash_asks_a_person(monkeypatch, capsys):
     assert cli.main(["guard"]) == 0
     assert json.loads(capsys.readouterr().out)["hookSpecificOutput"]["permissionDecision"] == "ask"
     assert guard.answer({}, None) is None
+
+
+def test_protect_adds_the_guard_once_and_keeps_other_settings(tmp_path):
+    path = tmp_path / ".claude" / "settings.json"
+    path.parent.mkdir()
+    path.write_text('{"model": "x", "hooks": {"Stop": [{"hooks": [{"type": "command", "command": "mine"}]}]}}')
+    guard.protect(tmp_path)
+    once = path.read_text()
+    guard.protect(tmp_path)
+    settings = json.loads(once)
+    assert path.read_text() == once and settings["model"] == "x" and len(settings["hooks"]["Stop"]) == 2
+    assert settings["hooks"]["PreToolUse"][0]["hooks"][0]["onFailure"] == "block"
+    path.write_text("[]")
+    with pytest.raises(ProjectError):
+        guard.protect(tmp_path)

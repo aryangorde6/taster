@@ -29,10 +29,9 @@ def body(report: Report) -> str:
     lines += [f"| {_MARK[f.level]} | {_flat(f.text)} | {f'[{f.source}]({f.link})' if f.link else f.source} |" for f in report.findings]
     if report.skipped:
         lines += ["", "**Versions turned down on the way**", *[f"- {_flat(s)}" for s in report.skipped]]
-    brings = [p for p in report.packages]
-    if brings:
-        lines += ["", f"<details><summary>{len(brings)} packages come with it</summary>", "", *[f"- `{p.pin}`" for p in brings], "", "</details>"]
-    lines += ["", "What this doesn't show: a package can still misbehave later, when its functions are called."]
+    if len(report.packages) > 1:
+        lines += ["", f"<details><summary>All {len(report.packages)} packages that go in</summary>", "", *[f"- `{p.pin}`" for p in report.packages], "", "</details>"]
+    lines += ["", "OSV, GitHub and Firecrawl were asked through Produck. What this doesn't show: a package can still misbehave later, when its functions are called."]
     return "\n".join(lines) + "\n"
 
 
