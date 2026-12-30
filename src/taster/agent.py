@@ -84,7 +84,7 @@ class Taster:
                     break
                 if any(not f.fixed_in for f in blocks):
                     return _end(report, REFUSE, next(f.text for f in blocks if not f.fixed_in))
-                report.skipped.append(f"{main.pin}: {blocks[0].text}")
+                report.skipped.append(blocks[0].text)
                 for package in {f.package for f in blocks}:
                     best = max((f.fixed_in for f in blocks if f.package == package), key=checks.order)
                     if key(package) == key(name):
