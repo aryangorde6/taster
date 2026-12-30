@@ -10,5 +10,7 @@
 !site/index.html
 !site/style.css
 !site/app.js
+!site/desk.svg
+!site/lid.svg
 !site/fonts/*
 !site/recorded/*

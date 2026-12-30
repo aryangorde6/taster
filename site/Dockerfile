@@ -3,7 +3,7 @@ FROM python:3.13-alpine
 WORKDIR /app
 ENV HOST=0.0.0.0 PYTHONDONTWRITEBYTECODE=1
 COPY src/taster/__init__.py src/taster/checks.py src/taster/services.py src/taster/produck.py src/taster/router.py src/taster/trial.py src/taster/project.py src/taster/
-COPY site/server.py site/index.html site/style.css site/app.js site/
+COPY site/server.py site/index.html site/style.css site/app.js site/desk.svg site/lid.svg site/
 COPY site/fonts/ site/fonts/
 COPY site/recorded/ site/recorded/
 USER 65532:65532

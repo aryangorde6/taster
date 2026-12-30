@@ -43,6 +43,8 @@ FILES = {
     "/index.html": "text/html; charset=utf-8",
     "/style.css": "text/css; charset=utf-8",
     "/app.js": "text/javascript; charset=utf-8",
+    "/desk.svg": "image/svg+xml",
+    "/lid.svg": "image/svg+xml",
     "/fonts/anek-latin.woff2": "font/woff2",
     "/fonts/OFL.txt": "text/plain; charset=utf-8",
     "/recorded/mistune.json": "application/json",

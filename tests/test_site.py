@@ -256,3 +256,29 @@ def test_pypi_only_uses_the_fixed_host_and_valid_release(monkeypatch):
     Connection.status = 302
     with pytest.raises(ServiceError):
         site.metadata("lib", "2")
+
+
+def test_only_public_files_are_served_and_text_is_not_html(app):
+    index = get(app, "/")
+    assert index == get(app, "/index.html")
+    assert b'<script src="/app.js" defer>' in index and b"<style" not in index
+    script = get(app, "/app.js")
+    assert b"textContent" in script
+    for sink in (b"innerHTML", b"outerHTML", b"insertAdjacentHTML", b"document.write", b"eval("):
+        assert sink not in script
+    for path in site.FILES:
+        assert get(app, path)
+    for path in ("/server.py", "/Dockerfile", "/../.env", "/recorded/../../README.md", "/.git/config"):
+        get(app, path, 404)
+
+
+def test_recordings_have_no_local_paths_or_invented_times(app):
+    mistune = json.loads(get(app, "/recorded/mistune.json"))
+    quackpad = json.loads(get(app, "/recorded/quackpad.json"))
+    for recording in (mistune, quackpad):
+        for path in ("~/", "/home/", "/Users/", "/work/", "__init__.py"):
+            assert path not in str(recording)
+    assert mistune["tests_before"] == mistune["tests_after"] == 8
+    assert len(mistune["events"]) == 13 and all(e["seconds"] > 0 for e in mistune["events"])
+    assert [f["level"] for f in quackpad["findings"]] == ["block", "ask", "ask"]
+    assert "seconds" not in str(quackpad)
