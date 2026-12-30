@@ -80,3 +80,14 @@ Every run is in [`outages.json`](outages.json). "Let in" means the answer was "a
 **It found a mistake.** When the clean machine was killed during the trial, Taster blamed the library: two good ones got "don't add it", and three bad ones got a wrong reason. Now it says that its machine was stopped and that nothing is known. The five runs with a killed machine were repeated after the fix; the other thirty are from the first run. Nothing bad got in either time.
 
 **What it costs:** while a service stays down, good libraries wait for a person too. Only a service that fails once and then works goes unnoticed.
+
+### Again, with replacements
+
+The new version, 40 runs, in [`outages.json`](outages.json) under `new_version_with_replacements`.
+
+| | Bad library let in | Refused, with the real reason | Moved to a safe version | Left to a person, or stopped | Good library finished |
+|---|---|---|---|---|---|
+| 3 bad requests, 8 kinds of trouble | **0 of 24** | 10 | 2 | 12 | |
+| 2 good requests, 8 kinds of trouble | | 0 | | 12 | 4 |
+
+A replacement was called "add it" once: when every service failed once and then worked. While Firecrawl was down, the same replacement was left to a person, and while Exa, GitHub or the connection was down, Taster said that it couldn't look for one.

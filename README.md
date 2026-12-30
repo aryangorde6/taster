@@ -2,21 +2,24 @@
 
 **Your coding agent wants to add a library. Taster tries it first.**
 
-Like a king's food taster: it checks the library, runs it on a clean machine next to your project, and then opens a pull request, or refuses and says why.
+Like a king's food taster: it checks the library, runs it on a clean machine next to your project, and then opens a pull request. When it has to say no, it finds out what other projects use instead, and tries that.
 
 ```console
-$ taster add 'mistune==2.0.2' --pull-request
+$ taster add python-jose
 
-ADD IT  mistune==3.4.0 went in on a clean machine and all 8 tests still pass
+DON'T ADD IT  python-jose==3.5.0 has a critical security hole: python-jose algorithm confusion guard bypassed
+              by DER-encoded public keys. No fixed version is listed
 
-  turned down  mistune==2.0.2 has a high security hole: Path Traversal and XSS in Include directive. Fixed in 3.3.0
-  + mistune==3.4.0 has no known security hole  [OSV]
-  + mistune is looked after: last change 23 Oct 2026, 3,089 stars  [GitHub]
-  + mistune's own page doesn't say it was given up  [Firecrawl]
-  + Importing mistune opened no key files, used no network and started no programs  [Clean machine]
+USE THIS ONE  pyjwt: PyJWT==2.15.1 went in on a clean machine and all 8 tests still pass
 
-  Handed over: https://github.com/aryangorde6/taster-demo/pull/1
+  + litestar-org/litestar (8,635 stars) moved to it  https://github.com/litestar-org/litestar/pull/3684
+  + lnbits/lnbits (1,253 stars) moved to it
+  + ... 3 more known projects
+  It is a different library, so code written for python-jose has to change.
+  To add: pyjwt>=2.15.1
 ```
+
+<sub>Shortened. Asked for an old version with a hole that was fixed later, it moves to the fixed one by itself: [an example pull request](https://github.com/aryangorde6/taster-demo/pull/1).</sub>
 
 ## Why
 
@@ -58,7 +61,7 @@ taster add httpx --pull-request   # and open a pull request with the evidence
 taster protect                    # make Claude Code ask Taster before it adds any library here
 ```
 
-It works for Python projects that list their libraries in `pyproject.toml` or `requirements.txt`. The exit code is 0 for add, 1 for refuse, 2 for "your call" and 3 when Taster itself couldn't run.
+It works for Python projects that list their libraries in `pyproject.toml` or `requirements.txt`, and finds their test tools in extras, dependency groups or `requirements-dev.txt`. The exit code is 0 for add, 1 for refuse, 2 for "your call" and 3 when Taster itself couldn't run.
 
 ## What happens
 
@@ -66,7 +69,7 @@ It works for Python projects that list their libraries in `pyproject.toml` or `r
 2. **Three services are asked at the same time**, about the exact versions that would be installed: OSV for known security holes, GitHub for whether anyone still looks after the code, and Firecrawl for whether the library's own page says it was given up.
 3. **A version with a serious hole is turned down before it is installed.** If a later version fixes it, Taster moves there by itself and checks again.
 4. **The library goes in with the network off**, as a ready-built package, so no setup script runs. Taster imports it and watches: does it open key files (there are fake ones lying around), reach for the network, or start programs?
-5. **Your tests run again.** Then you get one of three answers.
+5. **Your tests run again.** If some of them already failed on the clean machine without the library, Taster compares: only a new failure counts. Then you get one of three answers.
 
 | Answer | When |
 |---|---|
@@ -74,7 +77,18 @@ It works for Python projects that list their libraries in `pyproject.toml` or `r
 | **Don't add it** | It doesn't exist, has a serious hole with no fix, is listed as malicious, reads key files, or breaks the tests |
 | **Your call** | A lesser hole, an abandoned project, a changed version of something you already use, or a check that got no answer |
 
-`taster protect` puts the same check in front of a coding agent. It reads each command before it runs, looks at edits to the project file, and takes a last look when the agent wants to stop. The agent gets the reason, so it can pick something better.
+### "No, but use this one"
+
+A no doesn't finish anybody's work. So when no version of a library can go in, Taster looks for what others did:
+
+1. Exa searches GitHub for pull requests that replace it.
+2. **Only merged ones count**, by GitHub's own state line. A title can claim anything, and a commit page can show code from somebody's copy of the project, so neither is trusted.
+3. GitHub says who those projects are. At least two known Python projects (100 stars or more) with different owners must have made the same move.
+4. The replacement goes through every check above, in the same clean machine, and its README is read too.
+
+For `orjson` that finds nine projects, Home Assistant, Sentry and LangGraph among them, which moved to `meteorjson` in December 2026. It also finds the catch in its README, a temporary fork that stops on 31 May 2027, so the answer there is "your call". For `pdfkit` it finds no such move, and says that it knows no replacement.
+
+`taster protect` puts the same check in front of a coding agent. It reads each command before it runs, looks at edits to the project file, and takes a last look when the agent wants to stop. The agent gets the reason and the tried replacement, so it can finish the job.
 
 ## How it uses Produck
 
@@ -85,11 +99,22 @@ Every outside question goes through [Produck's hosted MCP router](https://agenti
 | `search` | Looks up which routes exist and can be used right now, and picks from those |
 | `execute` | Runs one script per question. The OSV script asks about every package at once, follows OSV's pages, and brings back only the fields that matter |
 
-Routes used: `osv:post:/v1/query`, `github:get:/repos/{owner}/{repo}`, `github:get:/search/repositories`, `firecrawl:post:/scrape`. No key of your own is needed for any of them.
+| Service | Question | Route |
+|---|---|---|
+| OSV | Which known holes does this exact version have, and where are they fixed? | `osv:post:/v1/query` |
+| GitHub | Does anyone look after it? Who are the projects that moved away? | `github:get:/repos/{owner}/{repo}`, `github:get:/search/repositories` |
+| Firecrawl | Does its own page say it was given up? | `firecrawl:post:/scrape` |
+| Exa | Which projects replaced it, and with what? | `exa:post:/search` |
+
+Each answer decides the next question: a hole with a fix leads to the fixed version, a hole without one to Exa, Exa's projects to GitHub, and the replacement back to all three. No account at any of these services is needed, only the Produck key.
+
+## The page
+
+[`site/`](site/) is a small web page for a first look: type a library, watch the checks as they happen, and see what to use instead. It only looks things up; the trial runs on your own computer. `PRODUCK_API_KEY=... python3 site/server.py`, then open http://127.0.0.1:8080. It uses nothing but Python's standard library, and has limits so that visitors can't use up the key.
 
 ## When something goes wrong
 
-**We broke it on purpose:** five requests, each with seven kinds of trouble, from a service that is down to the clean machine being killed halfway. In those 35 runs, **0 of 21 requests for a bad library let it in**. When Taster can't know, it asks a person or stops. It also found a mistake, now fixed: a killed machine used to be blamed on the library. The runs are in [`measure/`](measure/README.md#when-things-break-1).
+**We broke it on purpose:** five requests, each with eight kinds of trouble, from a service that is down to the clean machine being killed halfway. In those 40 runs, **0 of 24 requests for a bad library let it in**. When Taster can't know, it asks a person or stops. An earlier round of 35 found a mistake, now fixed: a killed machine used to be blamed on the library. The runs are in [`measure/`](measure/README.md#when-things-break-1).
 
 This happened while building it: for a whole evening GitHub's usual route answered 403, because its limit is shared by everybody on the router. Taster now does this:
 
@@ -102,6 +127,7 @@ This happened while building it: for a whole evening GitHub's usual route answer
 | A page answer doesn't say whether the page exists | Counts as no answer, and is asked again |
 | No answer in the end | **Your call.** An unanswered question never becomes "add it" |
 | The clean machine is killed or runs out of memory | Stops and says that nothing is known. The library isn't blamed |
+| The search for a replacement gets no answer | The refusal stands, and Taster says that it couldn't look |
 | The API key is refused | Stops at once and says so. The key never appears in an error or a log |
 | Taster itself crashes while guarding an agent | The command is stopped until a person has looked |
 
@@ -110,9 +136,10 @@ This happened while building it: for a whole evening GitHub's usual route answer
 - It doesn't prove a library is safe. A package can behave on import and misbehave later, or notice that it is being watched.
 - It only knows what OSV lists. "No known hole" is not "no hole".
 - A library that comes only as source code isn't tried, because installing it would run its setup script. That is always your call.
+- A replacement is what other projects chose, not proof that it suits you. It is a different library, so the code has to be written for it.
 - The guard reads commands. An agent that sets out to trick it can; it is there for honest mistakes.
 
-**Similar tools:** Socket and Snyk score packages, and Dependabot and Renovate upgrade the ones you have. Taster runs the new one with your own project before it goes in, and hands you the change.
+**Similar tools:** Socket and Snyk score packages, and Dependabot and Renovate upgrade the ones you have. Taster runs the new one with your own project before it goes in, finds a replacement when it can't, and hands you the change.
 
 ## Tests
 
