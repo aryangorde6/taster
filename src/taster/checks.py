@@ -60,14 +60,18 @@ def repository(package: Package, record: dict, now: datetime | None = None) -> l
 _GIVEN_UP = re.compile(
     r"no longer (being )?(actively )?(maintained|supported|developed)|\bunmaintained\b|not (actively )?maintained"
     r"|(project|package|library|module) (is|has been) (now )?(deprecated|abandoned|discontinued|retired)"
-    r"|(be|is) the last (version|release) of|development (will )?continues? (with|in|at)\b|superseded by", re.I)
+    r"|this is a temporary fork|(be|is) the last (version|release) of|development (will )?continues? (with|in|at)\b|superseded by", re.I)
 
 
 def page(package: Package, url: str, text: str) -> list[Finding]:
-    for line in text.splitlines():
+    lines = [line for line in text.splitlines() if line.strip()]
+    for line, after in zip(lines, [*lines[1:], ""]):
         if match := _GIVEN_UP.search(line):
             start = max(0, match.start() - 70)
-            quote = " ".join(re.sub(r"[*_`#>\[\]]|\(https?://[^)]*\)", " ", line[start:match.end() + 70]).split())
+            said = line[start:match.end() + 70]
+            if "temporary" in match[0].lower():  # until when is usually in the next line
+                said += " " + after[:110]
+            quote = " ".join(re.sub(r"[*_`#>\[\]]|\(https?://[^)]*\)", " ", said).split())
             return [Finding(ASK, "Firecrawl", f'{package.name}\'s own page says: "{quote}"', url, package.name)]
     return [Finding(NOTE, "Firecrawl", f"{package.name}'s own page doesn't say it was given up", url, package.name)]
 

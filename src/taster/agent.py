@@ -8,7 +8,7 @@ from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field
 
-from . import checks
+from . import checks, instead
 from .checks import ASK, BLOCK, NOTE, Finding
 from .project import Project
 from .services import ServiceError, Services
@@ -41,8 +41,21 @@ class Report:
     tests_after: int | None = None
     events: list[Event] = field(default_factory=list)
     calls: list[dict] = field(default_factory=list)  # what went through Produck
+    tried: bool = False  # it was installed on the clean machine
+    dead_end: bool = False  # no version of it can go in: a hole nobody fixed, or nothing pip can add safely
+    instead: "Instead | None" = None
+    instead_note: str = ""  # what else is known about replacing it, or why nothing is offered
 
     as_dict = asdict
+
+
+@dataclass
+class Instead:
+    """Another library, which known projects moved to. It went through the same checks and the same trial."""
+
+    name: str
+    projects: list[dict]  # name, stars, link to the merged pull request
+    report: Report
 
 
 class Taster:
@@ -56,7 +69,6 @@ class Taster:
         parsed = _WANT.match(want)
         if not parsed:
             raise ValueError(f"{want!r} isn't a library name with an optional version")
-        name, extras = parsed[1], parsed[2] or ""
         report.calls = getattr(self.services, "calls", report.calls)
         with self.machine() as machine:
             machine.load(self.project)
@@ -66,53 +78,95 @@ class Taster:
                             Finding(ASK, "Clean machine", step.tail(6)))
             before = self._time(report, "Run the project's tests as they are", lambda: machine.test(self.project.test))
             report.tests_before = before.passed
+            self._look(report, machine, before, want)
+            if report.dead_end:
+                self._find_another(report, machine, before, parsed[1])
+            return report
 
-            asked, floors = want, {}
-            for _ in range(MAX_TRIES):
-                packages, step = self._time(report, f"Work out what {asked} brings", lambda: machine.resolve(asked, *floors.values()))
-                if not step.ok:
-                    return self._not_found(report, name, step.tail(4))
-                report.packages = packages
-                main = next((p for p in packages if key(p.name) == key(name)), None)
-                if main is None:
-                    return _end(report, ASK_PERSON, f"{name} is already in the project",
-                                Finding(NOTE, "Clean machine", "pip has nothing to install for this request"))
-                report.findings = self._check(report, main, packages)
-                blocks = [f for f in report.findings if f.level == BLOCK]
-                if not blocks:
-                    break
-                if any(not f.fixed_in for f in blocks):
-                    return _end(report, REFUSE, next(f.text for f in blocks if not f.fixed_in))
-                report.skipped.append(blocks[0].text)
-                for package in {f.package for f in blocks}:
-                    best = max((f.fixed_in for f in blocks if f.package == package), key=checks.order)
-                    if key(package) == key(name):
-                        asked = f"{name}{extras}>={best}"
-                    else:
-                        floors[key(package)] = f"{package}>={best}"
-            else:
-                return _end(report, REFUSE, f"No version of {name} without a serious security hole after {MAX_TRIES} tries")
-
-            if not before.ok:  # the three services had nothing against it, but a trial would show nothing
-                return _end(report, ASK_PERSON, "The project's own tests fail before the library goes in, so a new failure couldn't be seen",
-                            Finding(ASK, "Clean machine", before.tail(6)))
-            step = self._time(report, f"Install {main.pin} with the network off", lambda: machine.install(packages))
+    def _look(self, report: Report, machine: CleanMachine, before, want: str, closely: bool = False) -> Report:
+        """Check one library and, if nothing speaks against it, try it. `closely` is for one Taster suggests itself."""
+        parsed = _WANT.match(want)
+        name, extras = parsed[1], parsed[2] or ""
+        asked, floors = want, {}
+        for _ in range(MAX_TRIES):
+            packages, step = self._time(report, f"Work out what {asked} brings", lambda: machine.resolve(asked, *floors.values()))
             if not step.ok:
-                return _end(report, REFUSE, f"{main.pin} doesn't install next to this project", Finding(BLOCK, "Clean machine", step.tail(6)))
-            probe = self._time(report, "Import it and watch what it reaches for", lambda: machine.probe([p.name for p in packages]))
-            report.findings += _behaviour(probe, main)
-            after = self._time(report, "Run the project's tests again", lambda: machine.test(self.project.test))
-            report.tests_after = after.passed
-            if not after.ok:
-                report.findings.append(Finding(BLOCK, "Clean machine", f"The project's tests fail with {main.pin} in place: {after.tail(4)}"))
-            elif after.passed != before.passed:
-                report.findings.append(Finding(ASK, "Clean machine", f"{before.passed} tests passed before, {after.passed} after"))
-            report.requirement = f"{name}{extras}>={main.version}" if not parsed[3] or report.skipped else re.sub(r"\s+", "", want)
-            return self._decide(report, main)
+                return self._not_found(report, name, step.tail(4))
+            report.packages = packages
+            main = next((p for p in packages if key(p.name) == key(name)), None)
+            if main is None:
+                return _end(report, ASK_PERSON, f"{name} is already in the project",
+                            Finding(NOTE, "Clean machine", "pip has nothing to install for this request"))
+            report.findings = self._check(report, main, packages, closely)
+            blocks = [f for f in report.findings if f.level == BLOCK]
+            if not blocks:
+                break
+            if any(not f.fixed_in for f in blocks):
+                report.dead_end = True
+                return _end(report, REFUSE, next(f.text for f in blocks if not f.fixed_in))
+            report.skipped.append(blocks[0].text)
+            for package in {f.package for f in blocks}:
+                best = max((f.fixed_in for f in blocks if f.package == package), key=checks.order)
+                if key(package) == key(name):
+                    asked = f"{name}{extras}>={best}"
+                else:
+                    floors[key(package)] = f"{package}>={best}"
+        else:
+            report.dead_end = True
+            return _end(report, REFUSE, f"No version of {name} without a serious security hole after {MAX_TRIES} tries")
+
+        if not before.ok:  # the three services had nothing against it, but a trial would show nothing
+            return _end(report, ASK_PERSON, "The project's own tests fail before the library goes in, so a new failure couldn't be seen",
+                        Finding(ASK, "Clean machine", before.tail(6)))
+        report.tried = True
+        step = self._time(report, f"Install {main.pin} with the network off", lambda: machine.install(packages))
+        if not step.ok:
+            return _end(report, REFUSE, f"{main.pin} doesn't install next to this project", Finding(BLOCK, "Clean machine", step.tail(6)))
+        probe = self._time(report, "Import it and watch what it reaches for", lambda: machine.probe([p.name for p in packages]))
+        report.findings += _behaviour(probe, main)
+        after = self._time(report, "Run the project's tests again", lambda: machine.test(self.project.test))
+        report.tests_after = after.passed
+        if not after.ok:
+            report.findings.append(Finding(BLOCK, "Clean machine", f"The project's tests fail with {main.pin} in place: {after.tail(4)}"))
+        elif after.passed != before.passed:
+            report.findings.append(Finding(ASK, "Clean machine", f"{before.passed} tests passed before, {after.passed} after"))
+        report.requirement = f"{name}{extras}>={main.version}" if not parsed[3] or report.skipped else re.sub(r"\s+", "", want)
+        return self._decide(report, main)
+
+    def _find_another(self, report: Report, machine: CleanMachine, before, name: str) -> None:
+        """Other projects had the same problem. Find what they moved to, and try that in this project."""
+        started, what = time.monotonic(), f"Look for projects that moved away from {name} (Exa)"
+        try:
+            moves = instead.read(name, self.services.moves(name))
+            self._event(report, Event(what, True, time.monotonic() - started, "" if moves else "none found"))
+            started, what = time.monotonic(), "Look up who those projects are (GitHub)"
+            records = self.services.repositories([m.project for m in moves]) if moves else []
+            if moves:
+                self._event(report, Event(what, True, time.monotonic() - started))
+        except ServiceError as error:
+            self._event(report, Event(what, False, time.monotonic() - started, error.message))
+            report.instead_note = f"Taster couldn't look for a replacement: {error.service} gave no answer"
+            return
+        options, own = instead.rank(moves, records)
+        if own:
+            report.instead_note = f"{_names(own.projects)} went back to Python's own tools instead, which adds no library"
+        elif not options:
+            report.instead_note = f"Taster knows no replacement: it found no library that {instead.PROJECTS} known projects moved to"
+        for option in options[:2]:
+            other = Report(option.name, report.project, tests_before=report.tests_before)
+            self._look(other, machine, before, option.name, closely=True)
+            report.events += other.events
+            other.events = []
+            if other.verdict == ADD or (other.verdict == ASK_PERSON and not report.instead):
+                report.instead = Instead(option.name, list(option.projects), other)
+            if other.verdict == ADD or other.tried:  # after a trial the machine isn't clean any more
+                break
+        if options and not report.instead:
+            report.instead_note = f"{_names(options[0].projects)} moved to {options[0].name}, but Taster refuses that too" + (f". {report.instead_note}" if own else "")
 
     # -- parts ---------------------------------------------------------------------------------
 
-    def _check(self, report: Report, main: Package, packages: list[Package]) -> list[Finding]:
+    def _check(self, report: Report, main: Package, packages: list[Package], closely: bool = False) -> list[Finding]:
         """Ask the three services at once. One that doesn't answer becomes a question, not a pass."""
         page = f"https://pypi.org/project/{main.name}/{main.version}/"
         repo = checks.github_repository(main)
@@ -134,7 +188,14 @@ class Taster:
             status, text = self.services.page(page)
             if status >= 400:
                 raise ServiceError("Firecrawl", f"{page} answered {status}")
-            return checks.page(main, page, text)
+            found = checks.page(main, page, text)
+            if closely and repo and found[0].level == NOTE:  # a warning is often only in the project's README
+                link = f"https://github.com/{'/'.join(repo)}"
+                status, text = self.services.page(link)
+                if status >= 400:
+                    raise ServiceError("Firecrawl", f"{link} answered {status}")
+                found = checks.page(main, link, text)
+            return found
 
         jobs = {"OSV": (f"Look up {len(packages)} package{'s' * (len(packages) != 1)} for known holes", holes),
                 "GitHub": (f"Look at how {main.name} is looked after", health),
@@ -164,6 +225,7 @@ class Taster:
         if status == 404:
             return _end(report, REFUSE, f"There is no library called {name} on PyPI. The name may be a slip or made up",
                         Finding(BLOCK, "Firecrawl", f"PyPI has no page for {name}", url))
+        report.dead_end = True
         return _end(report, ASK_PERSON, f"{name} exists, but not as something pip can add here without running its setup script",
                     Finding(ASK, "Clean machine", output, url))
 
@@ -191,6 +253,11 @@ class Taster:
     def _event(self, report: Report, event: Event) -> None:
         report.events.append(event)
         self.say(event)
+
+
+def _names(projects) -> str:
+    names = [p["name"] for p in projects[:3]]
+    return names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
 
 
 def _behaviour(probe, main: Package) -> list[Finding]:

@@ -1,4 +1,4 @@
-"""OSV, GitHub and Firecrawl, all reached through Produck's search and execute.
+"""OSV, GitHub, Firecrawl and Exa, all reached through Produck's search and execute.
 
 `search` tells which routes exist and can be used right now. `execute` calls them, several at once.
 When a route is refused (a shared rate limit, say), the next route that answers the same question is used.
@@ -7,6 +7,7 @@ When a route is refused (a shared rate limit, say), the next route that answers 
 from __future__ import annotations
 
 import json
+import re
 import threading
 import time
 from collections.abc import Callable
@@ -19,8 +20,10 @@ ROUTES = {
     "holes": ["osv:post:/v1/query"],
     "repository": ["github:get:/repos/{owner}/{repo}", "github:get:/search/repositories"],
     "page": ["firecrawl:post:/scrape"],
+    "moves": ["exa:post:/search"],
+    "repositories": ["github:get:/search/repositories"],
 }
-SERVICE = {"holes": "OSV", "repository": "GitHub", "page": "Firecrawl"}
+SERVICE = {"holes": "OSV", "repository": "GitHub", "page": "Firecrawl", "moves": "Exa", "repositories": "GitHub"}
 TRIES = 3
 _BUSY = {408, 425, 429, 500, 502, 503, 504}
 _PAGE_LIMIT = 60_000
@@ -96,6 +99,29 @@ _PAGE = """async () => {
   return { status: reply.status === 200 && !page ? 502 : reply.status, page, text: text.slice(0, %d) };
 }"""
 
+# Two ways to ask, because one search never shows every project that moved.
+_MOVES = """async () => {
+  const queries = %s, route_id = %s;
+  const replies = await Promise.all(queries.map(query => produck.call({ route_id, body: {
+    query, numResults: 25, includeDomains: ["github.com"], contents: { text: { maxCharacters: 400 } },
+  } })));
+  const bad = replies.find(r => r.status !== 200 || typeof r.body !== "object" || !r.body);
+  if (bad) return { status: bad.status === 200 ? 502 : bad.status };
+  const hits = replies.flatMap(r => r.body.results || []);
+  return { status: 200, hits: hits.map(h => ({ title: h.title || "", url: h.url || "", text: (h.text || "").slice(0, 400) })) };
+}"""
+
+_REPOSITORIES = """async () => {
+  const names = %s, route_id = %s;
+  const reply = await produck.call({ route_id, query: { q: names.map(n => "repo:" + n).join(" "), per_page: 100 } });
+  if (reply.status === 422) return { status: 200, found: [] };  // GitHub's answer when none of them exists
+  if (reply.status !== 200) return { status: reply.status };
+  return { status: 200, found: ((reply.body || {}).items || []).map(r => ({
+    name: r.full_name, stars: r.stargazers_count || 0, language: r.language || "", fork: !!r.fork,
+  })) };
+}"""
+_REPOSITORY_NAME = re.compile(r"[\w.-]+/[\w.-]+")
+
 
 class ProduckServices:
     def __init__(self, router: Router, wait: Callable[[float], None] = time.sleep):
@@ -134,6 +160,16 @@ class ProduckServices:
     def page(self, url: str) -> tuple[int, str]:
         reply = self._first("page", lambda route: _PAGE % (json.dumps(route), json.dumps(url), 2 * _PAGE_LIMIT, _PAGE_LIMIT))
         return int(reply.get("page") or reply["status"]), reply.get("text", "")
+
+    def moves(self, name: str) -> list[dict]:
+        ask = [f"Replace {name} with", f"Use another library instead of {name} in a Python project"]
+        return self._first("moves", lambda route: _MOVES % (json.dumps(ask), json.dumps(route)))["hits"]
+
+    def repositories(self, names: list[str]) -> list[dict]:
+        names = [n for n in dict.fromkeys(names) if _REPOSITORY_NAME.fullmatch(n)][:40]
+        if not names:
+            return []
+        return self._first("repositories", lambda route: _REPOSITORIES % (json.dumps(names), json.dumps(route)))["found"]
 
     # -- plumbing -----------------------------------------------------------------------------
 

@@ -1,3 +1,4 @@
+import re
 from datetime import datetime, timezone
 
 import pytest
@@ -18,8 +19,9 @@ def hole(id, severity, fixed=None, name="lib", aliases=()):
 
 
 class FakeServices:
-    def __init__(self, holes=None, repo=None, status=200, text="A fine library.", down=()):
+    def __init__(self, holes=None, repo=None, status=200, text="A fine library.", down=(), pages=(), projects=()):
         self.known, self.repo, self.status, self.text, self.down = holes or {}, repo or {}, status, text, down
+        self.pages, self.projects = pages, projects
 
     def _up(self, service):
         if service in self.down:
@@ -36,6 +38,14 @@ class FakeServices:
     def page(self, url):
         self._up("Firecrawl")
         return self.status, self.text
+
+    def moves(self, name):
+        self._up("Exa")
+        return self.pages
+
+    def repositories(self, names):
+        self._up("GitHub list")
+        return self.projects
 
 
 class FakeMachine:
@@ -55,7 +65,8 @@ class FakeMachine:
         self.asked.append(requirements)
         if not self.versions:
             return [], Step(False, 0.1, "No matching distribution found")
-        return [Package("lib", self.versions.pop(0), self.replaces, ("https://github.com/o/lib",))], OK
+        name = re.match(r"[\w-]+", requirements[0])[0]
+        return [Package(name, self.versions.pop(0), self.replaces, (f"https://github.com/o/{name}",))], OK
 
     def install(self, packages):
         self.installed += packages

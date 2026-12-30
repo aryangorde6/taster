@@ -3,7 +3,7 @@ import json
 import pytest
 
 from taster import cli
-from taster.agent import ADD, REFUSE, Report
+from taster.agent import ADD, REFUSE, Instead, Report
 from taster.services import ServiceError
 
 
@@ -42,3 +42,22 @@ def test_a_refused_key_stops_before_anything_starts(monkeypatch, small_project, 
 def test_outside_text_cannot_repaint_the_terminal(ready, capsys):
     cli.main(ready(Report("lib", "shop", REFUSE, "bad \x1b[2J\x07 text")))
     assert "\x1b[2J" not in capsys.readouterr().out
+
+
+def test_a_refusal_shows_the_replacement_and_hands_that_over(ready, capsys, monkeypatch):
+    other = Report("newlib", "shop", ADD, "newlib==3.0 went in", "newlib>=3.0")
+    report = Report("lib", "shop", REFUSE, "lib has a hole", instead=Instead("newlib", [{"name": "big/one", "stars": 900, "link": "x"}], other))
+    given = []
+    monkeypatch.setattr(cli.pull, "make_branch", lambda project, what: given.append(what.requirement) or "taster/add-newlib")
+    monkeypatch.setattr(cli.pull, "open_pull_request", lambda project, what, branch, asked: given.append(asked.want) or "https://pr")
+    assert cli.main([*ready(report), "--pull-request"]) == 1
+    out = capsys.readouterr().out
+    assert given == ["newlib>=3.0", "lib"] and "DON'T ADD IT" in out and "USE THIS ONE" in out and "big/one (900 stars)" in out
+
+
+def test_an_uncertain_replacement_is_never_handed_over(ready, capsys, monkeypatch):
+    other = Report("newlib", "shop", "ask", "temporary fork", "newlib>=3.0")
+    report = Report("lib", "shop", REFUSE, "lib has a hole", instead=Instead("newlib", [], other))
+    monkeypatch.setattr(cli.pull, "make_branch", lambda *_: pytest.fail("no branch for an open question"))
+    assert cli.main([*ready(report), "--branch"]) == 1
+    assert "MAYBE THIS ONE" in capsys.readouterr().out

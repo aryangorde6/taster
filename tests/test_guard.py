@@ -4,7 +4,7 @@ import subprocess
 import pytest
 
 from taster import guard
-from taster.agent import ADD, ASK_PERSON, REFUSE, Report
+from taster.agent import ADD, ASK_PERSON, REFUSE, Report, Instead
 from taster.checks import admits
 from taster.guard import Memory, Unclear, answer, libraries
 from taster.project import ProjectError
@@ -233,3 +233,34 @@ def test_a_version_known_to_be_bad_is_refused_even_when_the_newer_one_is_unsure(
     consider, _ = judge(ASK_PERSON, "Firecrawl gave no answer", skipped=["lib==1 has a hole"])
     decision, text = decided(answer(bash(small_project, "pip install lib==1"), consider))
     assert decision == "deny" and "lib==1 has a hole" in text and "a person has to decide" in text
+
+
+def replaced(verdict, headline="went in"):
+    other = Report("newlib", "shop", verdict, headline, "newlib>=3", packages=[Package("newlib", "3.0")])
+    movers = [{"name": "big/one", "stars": 900, "link": "https://github.com/big/one/pull/1"}, {"name": "big2/two", "stars": 500, "link": "x"}]
+    asked = []
+
+    def consider(project, want):
+        asked.append(want)
+        return Report(want, "shop", REFUSE, "lib has a hole", dead_end=True, instead=Instead("newlib", movers, other))
+
+    return consider, asked
+
+
+def test_a_tried_replacement_is_named_and_then_let_through(small_project, tmp_path):
+    consider, asked = replaced(ADD)
+    memory = Memory(tmp_path / "answers.json")
+    decision, text = decided(answer(bash(small_project, "pip install lib"), consider, memory))
+    assert decision == "deny" and "newlib>=3" in text and "big/one, big2/two" in text and "write the code for newlib" in text
+    assert "Pick another library" not in text
+    decision, _ = decided(answer(bash(small_project, "pip install newlib"), consider, memory))
+    assert decision is None and asked == ["lib"]
+
+
+def test_a_replacement_with_an_open_question_is_left_to_a_person(small_project, tmp_path):
+    consider, asked = replaced("ask", "its own page says it is a temporary fork")
+    memory = Memory(tmp_path / "answers.json")
+    decision, text = decided(answer(bash(small_project, "pip install lib"), consider, memory))
+    assert decision == "deny" and "a person has to decide" in text and "temporary fork" in text and "already tried" not in text
+    answer(bash(small_project, "pip install newlib"), consider, memory)
+    assert asked == ["lib", "newlib"]  # nothing was let through on the way

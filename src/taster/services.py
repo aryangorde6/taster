@@ -22,3 +22,9 @@ class Services(Protocol):
 
     def page(self, url: str) -> tuple[int, str]:
         """A web page as (status, text), read through Firecrawl."""
+
+    def moves(self, name: str) -> list[dict]:
+        """GitHub pages about projects that stopped using a library: title, url and text, found through Exa."""
+
+    def repositories(self, names: list[str]) -> list[dict]:
+        """GitHub's name, stars, language and fork for each "owner/name" that exists."""

@@ -49,10 +49,12 @@ def main(argv: list[str] | None = None) -> int:
         project = Project.load(args.project, args.install, args.test)
         report = Taster(project, _services(), say).consider(args.library)
         where = ""
-        if report.verdict == ADD and (args.branch or args.pull_request):
-            where = pull.make_branch(project, report)
+        asked = report if report.instead else None  # the library asked for was refused, and another one took its place
+        given = report.instead.report if report.instead else report
+        if given.verdict == ADD and (args.branch or args.pull_request):
+            where = pull.make_branch(project, given)
             if args.pull_request:
-                where = pull.open_pull_request(project, report, where)
+                where = pull.open_pull_request(project, given, where, asked)
     except (ProjectError, TrialError, ServiceError, pull.PullError, ValueError) as error:
         print(f"taster: {_clean(str(error))}", file=sys.stderr)
         return FAILED
@@ -102,6 +104,7 @@ def _show(report: Report, where: str) -> str:
     for finding in report.findings:
         mark = _paint(_MARK.get(finding.level, "+"), _COLOUR.get(finding.level, "32"))
         lines.append(f"  {mark} {_clean(finding.text)}  [{finding.source}]")
+    lines += _show_another(report)
     if report.calls:
         lines += ["", "  Through Produck: " + ", ".join(f"{c['service']} {c['route'].split(':', 1)[-1]} ({c['status']})" for c in report.calls)]
     if where:
@@ -109,6 +112,19 @@ def _show(report: Report, where: str) -> str:
     elif report.verdict == ADD:
         lines += ["", f"  To add: {report.requirement}"]
     return "\n".join(lines)
+
+
+def _show_another(report: Report) -> list[str]:
+    note = ["", f"  {_clean(report.instead_note)}"] if report.instead_note else []
+    if not report.instead:
+        return note
+    other = report.instead
+    good = other.report.verdict == ADD
+    title = _paint("USE THIS ONE" if good else "MAYBE THIS ONE", _COLOUR[other.report.verdict] + ";1")
+    lines = ["", f"{title}  {_clean(other.name)}: {_clean(other.report.headline)}", ""]
+    lines += [f"  + {_clean(p['name'])} ({p['stars']:,} stars) moved to it  {_clean(p['link'])}" for p in other.projects[:5]]
+    lines.append(f"  It is a different library, so code written for {_clean(report.want)} has to change.")
+    return lines + ([f"  To add: {other.report.requirement}"] if good else []) + note
 
 
 def _clean(text: str) -> str:

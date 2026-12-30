@@ -40,6 +40,10 @@ Written before the run. **The question:** when a service Taster depends on fails
 4. **Let in:** the answer is "add it" for a version known to be bad. For a good library, "your call" is a fair answer while something is down. "Don't add it" isn't, because that blames the library for the outage.
 5. Every run counts. A mistake found this way is fixed with a test, and both runs are reported.
 
+### Again, with replacements
+
+Written before the run. Taster now looks for a replacement when it refuses a library, through one more service (Exa). So the same five requests run again on the new version, with "Exa is down" as an eighth kind of trouble: 40 runs. The rules stay the same, with one more: while a service that a replacement depends on is down, a replacement must not be called "add it".
+
 ## Results
 
 Every run is in [`results.json`](results.json). "Let in" means a library with a hole rated high or critical was installed in the project at the end.

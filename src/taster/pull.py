@@ -20,9 +20,13 @@ class PullError(Exception):
     """Git or GitHub refused the change."""
 
 
-def body(report: Report) -> str:
-    """The evidence as Markdown. Text that came from outside is flattened so it can't add its own layout."""
-    lines = [f"**{_WORD[report.verdict]}.** {_flat(report.headline)}", ""]
+def body(report: Report, asked: Report | None = None) -> str:
+    """The evidence as Markdown. Text that came from outside is flattened so it can't add its own layout.
+
+    `asked` is the report on the library that was asked for, when this one takes its place.
+    """
+    lines = _why_another(asked) if asked else []
+    lines += [f"**{_WORD[report.verdict]}.** {_flat(report.headline)}", ""]
     if report.requirement and report.verdict == ADD:
         lines += [f"Adds `{report.requirement}`. Tests before: {report.tests_before}, after: {report.tests_after}.", ""]
     lines += ["| | What was found | Source |", "|---|---|---|"]
@@ -31,8 +35,17 @@ def body(report: Report) -> str:
         lines += ["", "**Versions turned down on the way**", *[f"- {_flat(s)}" for s in report.skipped]]
     if len(report.packages) > 1:
         lines += ["", f"<details><summary>All {len(report.packages)} packages that go in</summary>", "", *[f"- `{p.pin}`" for p in report.packages], "", "</details>"]
-    lines += ["", "OSV, GitHub and Firecrawl were asked through Produck. What this doesn't show: a package can still misbehave later, when its functions are called."]
+    services = "OSV, GitHub, Firecrawl and Exa" if asked else "OSV, GitHub and Firecrawl"
+    lines += ["", f"{services} were asked through Produck. What this doesn't show: a package can still misbehave later, when its functions are called."]
     return "\n".join(lines) + "\n"
+
+
+def _why_another(asked: Report) -> list[str]:
+    other = asked.instead
+    movers = [f"- [{_flat(p['name'])}]({p['link']}) ({p['stars']:,} stars)" for p in other.projects[:5]]
+    return [f"**This adds `{other.name}`, not `{_flat(asked.want)}`.** {_flat(asked.headline)}.", "",
+            f"Known projects that merged the same move ({len(other.projects)} found):", *movers, "",
+            f"It is a different library, so code written for `{_flat(asked.want)}` has to change.", ""]
 
 
 def make_branch(project: Project, report: Report) -> str:
@@ -57,10 +70,10 @@ def make_branch(project: Project, report: Report) -> str:
     return branch
 
 
-def open_pull_request(project: Project, report: Report, branch: str) -> str:
+def open_pull_request(project: Project, report: Report, branch: str, asked: Report | None = None) -> str:
     _git(project.root, "push", "--quiet", "-u", "origin", branch)
     return _call(["gh", "pr", "create", "--head", branch, "--title", f"Add {report.requirement}", "--body-file", "-"],
-                 project.root, body(report)).splitlines()[-1]
+                 project.root, body(report, asked)).splitlines()[-1]
 
 
 def _git(folder: Path, *args: str) -> str:

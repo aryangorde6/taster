@@ -104,3 +104,10 @@ def test_a_service_error_status_comes_back_as_an_answer(server):
     with pytest.raises(ServiceError) as error:
         router.execute("x")
     assert error.value.message == "boom"
+
+
+def test_a_service_that_wants_its_own_sign_in_is_not_a_refused_key(server):
+    router, script, _, _ = server
+    script.append((401, {}, {"jsonrpc": "2.0", "id": 1, "error": {"code": -32000, "message": "access denied, not authenticated"}}))
+    with pytest.raises(ServiceError, match="needs a sign-in"):
+        router.execute("x")

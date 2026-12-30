@@ -92,3 +92,12 @@ def test_outside_text_stays_data_inside_the_script():
     produck, router, _ = services({"status": 404})
     produck.repository('o"; steal(); "', "r`${x}`")
     assert json.dumps('o"; steal(); "') in router.sent[0] and "const repo" not in router.sent[0]
+
+
+def test_moves_and_the_projects_behind_them_go_through_produck():
+    hit = {"title": "Replace a with b", "url": "https://github.com/o/r/pull/1", "text": "- State: merged"}
+    produck, router, _ = services({"status": 200, "hits": [hit]}, {"status": 200, "found": [{"name": "o/r", "stars": 1, "language": "Python", "fork": False}]})
+    assert produck.moves("a") == [hit] and "exa:post:/search" in router.sent[0]
+    assert produck.repositories(["o/r", "o/r", 'x" }) evil('])[0]["name"] == "o/r"
+    assert '["o/r"]' in router.sent[1] and [c["service"] for c in produck.calls[1:]] == ["Exa", "GitHub"]
+    assert produck.repositories([]) == []

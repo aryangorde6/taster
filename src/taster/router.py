@@ -107,7 +107,10 @@ class Router:
                     return _read(reply.read(_MAX_REPLY).decode("utf-8", "replace"), message.get("id"))
             except urllib.error.HTTPError as error:
                 if error.code in (401, 403):
-                    raise ServiceError("Produck", "the key was refused", attempts=attempt) from None
+                    # Produck uses 401 twice: for a bad key, and inside a normal reply when a service wants its own sign-in.
+                    inside = b'"jsonrpc"' in (error.read(2000) or b"")
+                    why = "that service needs a sign-in in Produck's Connections first" if inside else "the key was refused"
+                    raise ServiceError("Produck", why, attempts=attempt) from None
                 problem = f"answered {error.code}"
                 if error.code not in _AGAIN:
                     raise ServiceError("Produck", problem, attempts=attempt) from None

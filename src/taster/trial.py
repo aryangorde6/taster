@@ -136,6 +136,7 @@ class CleanMachine:
             network=True, timeout=180, limit=20_000_000,
         )
         if not step.ok:
+            step.output = step.output.rpartition("TASTER-SPLIT")[2]  # pip's own words, without our list
             return [], step
         before, _, report = step.output.partition("TASTER-SPLIT")
         have = {key(p["name"]): p["version"] for p in _first_json(before)}

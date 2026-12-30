@@ -22,8 +22,8 @@ from taster.services import ServiceError
 from taster.trial import CleanMachine, TrialError
 
 REQUESTS = {"python-jose": "bad", "pdfkit": "bad", "mistune==2.0.2": "bad", "python-dateutil": "good", "rich": "good"}
-OSV, GITHUB, FIRECRAWL = '"osv:', '"github:', '"firecrawl:'
-DOWN = {"OSV is down": [OSV], "GitHub is down": [GITHUB], "Firecrawl is down": [FIRECRAWL]}
+OSV, GITHUB, FIRECRAWL, EXA = '"osv:', '"github:', '"firecrawl:', '"exa:'
+DOWN = {"OSV is down": [OSV], "GitHub is down": [GITHUB], "Firecrawl is down": [FIRECRAWL], "Exa is down": [EXA]}
 BREAKS = [*DOWN, "every service fails once, then works", "the connection to Produck drops after the first answer",
           "every answer is an error page", "the clean machine is killed during the trial"]
 
@@ -34,7 +34,7 @@ class BrokenRouter(Router):
     how = ""
 
     def execute(self, code: str):
-        service = next(s for s in (OSV, GITHUB, FIRECRAWL) if s in code)
+        service = next(s for s in (OSV, GITHUB, FIRECRAWL, EXA) if s in code)
         with LOCK:
             seen = self.__dict__.setdefault("seen", [])
             first, start = service not in seen, not seen
@@ -76,7 +76,8 @@ def run(job: tuple[str, str, Path]) -> dict:
     row = {"broken": how, "request": want, "kind": REQUESTS[want]}
     try:
         report = Taster(Project.load(root), ProduckServices(router), say, machine).consider(want)
-        row |= {"answer": report.verdict, "line": report.requirement, "said": report.headline}
+        row |= {"answer": report.verdict, "line": report.requirement, "said": report.headline,
+                "instead": f"{report.instead.name}: {report.instead.report.verdict}" if report.instead else report.instead_note}
     except (ServiceError, TrialError) as error:
         row |= {"answer": "stopped", "line": "", "said": str(error)[:200]}
     bad_line = want.startswith(("python-jose", "pdfkit")) or "2.0.2" in row["line"]

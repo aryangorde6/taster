@@ -2,7 +2,7 @@ import subprocess
 
 import pytest
 
-from taster.agent import ADD, REFUSE, Report
+from taster.agent import ADD, REFUSE, Instead, Report
 from taster.checks import ASK, Finding
 from taster.project import Project
 from taster.pull import PullError, body, make_branch
@@ -41,3 +41,12 @@ def test_a_refused_library_gets_no_branch(repo):
 def test_outside_text_cannot_add_its_own_layout():
     text = body(Report("x", "shop", ASK, "h", findings=[Finding(ASK, "Firecrawl", "a | b\n# Big <img src=x> [click](http://x)")]))
     assert "<img" not in text and "\n# Big" not in text and "[click]" not in text
+
+
+def test_a_replacement_says_first_that_it_is_not_what_was_asked_for():
+    other = Report("newlib", "shop", ADD, "newlib==3.0 went in", "newlib>=3.0", tests_before=8, tests_after=8)
+    movers = [{"name": "big/one", "stars": 91000, "link": "https://github.com/big/one/pull/1"}, {"name": "b/two", "stars": 500, "link": "https://github.com/b/two/pull/2"}]
+    asked = Report("lib", "shop", REFUSE, "lib has a hole", instead=Instead("newlib", movers, other))
+    text = body(other, asked)
+    assert text.startswith("**This adds `newlib`, not `lib`.** lib has a hole.")
+    assert "[big/one](https://github.com/big/one/pull/1) (91,000 stars)" in text and "has to change" in text and "Exa" in text

@@ -213,6 +213,7 @@ def answer(event: dict, consider: Callable[[Project, str], Report], memory: "Mem
             continue
         if verdict == REFUSE:
             refused.append(f"{want}: don't add it. {headline}.")
+            offered = offered or TRIED in headline
         elif verdict != ADD:
             unsure.append(f"{want}: needs a person to decide. {headline}.")
         elif instead:
@@ -243,6 +244,22 @@ def _afterwards(event: dict, refused: list[str], unsure: list[str], advice: str)
     return None
 
 
+TRIED = "Taster has already tried it with this project"
+
+
+def _another(report: Report) -> str:
+    """What to tell the agent about a replacement. Only one that passed everything is a clear "use this"."""
+    note = f". {report.instead_note}" if report.instead_note else ""
+    if not report.instead:
+        return note
+    other = report.instead
+    who = f"{', '.join(p['name'] for p in other.projects[:3])} made the same move"
+    if other.report.verdict == ADD:
+        return (f". Use {other.report.requirement!r} instead: {TRIED}, and {who}. "
+                f"It is a different library, so write the code for {other.name}{note}")
+    return f". {other.name} may do instead ({who}), but a person has to decide: {other.report.headline}{note}"
+
+
 def _judge(project: Project, want: str, consider: Callable[[Project, str], Report], memory: "Memory | None") -> tuple[str, str, str]:
     """(verdict, reason, the version to use instead of the one asked for)."""
     if memory and (known := memory.get(project, want)):
@@ -253,6 +270,12 @@ def _judge(project: Project, want: str, consider: Callable[[Project, str], Repor
     if report.skipped and not moved:  # whatever the newer one turns out to be, the one asked for is known to be bad
         later = "" if report.verdict == REFUSE else f". A newer version may be fine, but a person has to decide: {report.headline}"
         result = (REFUSE, report.skipped[0] + later, "")
+    if result[0] == REFUSE or report.instead or report.instead_note:
+        result = (REFUSE if report.instead and report.instead.report.verdict == ADD else result[0], result[1] + _another(report), "")
+    if memory and report.instead and report.instead.report.verdict == ADD:
+        other = report.instead.report
+        version = next((p.version for p in other.packages if key(p.name) == key(other.want)), "")
+        memory.put(project, other.requirement, (ADD, other.headline, ""), version)
     if memory and (report.verdict == REFUSE or all(event.ok for event in report.events)):
         name = _split(want)[0]
         tried = next((p.version for p in report.packages if key(p.name) == key(name)), "")
