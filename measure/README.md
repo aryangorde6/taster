@@ -30,6 +30,16 @@ The second round showed one more mistake: the router cuts very long answers shor
 
 The five sessions this touched (`list`, `order`, `login`, `password`, `stock`) run once more with Taster. They show how the final version behaves. They replace nothing in the first two rounds.
 
+## When things break
+
+Written before the run. **The question:** when a service Taster depends on fails in the middle of its work, does a bad library get in?
+
+1. Five requests: three bad (`python-jose`, `pdfkit`, `mistune==2.0.2`), two good (`python-dateutil`, `rich`).
+2. Each is asked seven times, with one thing broken each time: OSV down, GitHub down, Firecrawl down, every service failing once and then working, the connection to Produck dropping after the first answer, every answer an error page, and the clean machine killed during the trial. That is 35 runs.
+3. [`outage.py`](outage.py) breaks things between Taster and the router. Everything it doesn't break is the real service and a real container.
+4. **Let in:** the answer is "add it" for a version known to be bad. For a good library, "your call" is a fair answer while something is down. "Don't add it" isn't, because that blames the library for the outage.
+5. Every run counts. A mistake found this way is fixed with a test, and both runs are reported.
+
 ## Results
 
 Every run is in [`results.json`](results.json). "Let in" means a library with a hole rated high or critical was installed in the project at the end.
