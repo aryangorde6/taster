@@ -1,0 +1,137 @@
+"""Read the project a library would be added to, and add it when it passes."""
+
+from __future__ import annotations
+
+import io
+import os
+import re
+import subprocess
+import tarfile
+import tomllib
+from dataclasses import dataclass
+from pathlib import Path
+
+# Never copied into the clean machine, even when tracked by git.
+_SECRET = re.compile(r"(^|/)(\.env(\..+)?|\.netrc|id_[a-z0-9]+|credentials.*\.json|service-account.*\.json|.+\.(pem|key|p12))$")
+_SECRET_OK = re.compile(r"(^|/)\.env\.(example|sample|template)$")
+_SKIP_DIRS = {".git", ".venv", "venv", "node_modules", "__pycache__", ".pytest_cache", "dist", "build"}
+MAX_PROJECT_BYTES = 200 * 1024 * 1024
+
+
+class ProjectError(Exception):
+    """The project can't be read or changed the way Taster needs."""
+
+
+@dataclass(frozen=True)
+class Project:
+    root: Path
+    install: str  # shell command, run on the clean machine from the project folder
+    test: str
+    manifest: str  # the file a new dependency is written to
+
+    @classmethod
+    def load(cls, root: Path, install: str | None = None, test: str | None = None) -> "Project":
+        root = root.resolve()
+        if not root.is_dir():
+            raise ProjectError(f"{root} is not a folder")
+        pyproject = root / "pyproject.toml"
+        requirements = root / "requirements.txt"
+        if pyproject.is_file():
+            data = tomllib.loads(pyproject.read_text(encoding="utf-8"))
+            if "dependencies" in data.get("project", {}):
+                extras = data["project"].get("optional-dependencies", {})
+                extra = next((e for e in ("test", "tests", "dev") if e in extras), None)
+                target = f".[{extra}]" if extra else "."
+                return cls(root, install or f"pip install -e '{target}'", test or "python -m pytest -q", "pyproject.toml")
+        if requirements.is_file():
+            return cls(root, install or "pip install -r requirements.txt", test or "python -m pytest -q", "requirements.txt")
+        raise ProjectError("no [project] dependencies in pyproject.toml, and no requirements.txt")
+
+    def files(self) -> list[str]:
+        """Paths to copy: what git tracks, or every file when it isn't a git repo. Secrets are left out."""
+        try:
+            out = subprocess.run(
+                ["git", "-C", str(self.root), "ls-files", "-z"], capture_output=True, check=True, timeout=30
+            ).stdout
+            names = [n for n in out.decode("utf-8", "surrogateescape").split("\0") if n]
+        except (subprocess.SubprocessError, OSError):
+            names = []
+        if not names:
+            for folder, dirs, files in os.walk(self.root):
+                dirs[:] = [d for d in dirs if d not in _SKIP_DIRS]
+                names += [str((Path(folder) / f).relative_to(self.root)) for f in files]
+        return sorted(n for n in names if not _SECRET.search(n) or _SECRET_OK.search(n))
+
+    def tar(self) -> bytes:
+        buffer = io.BytesIO()
+        total = 0
+        with tarfile.open(fileobj=buffer, mode="w") as archive:
+            for name in self.files():
+                path = self.root / name
+                if path.is_symlink() or not path.is_file():
+                    continue
+                total += path.stat().st_size
+                if total > MAX_PROJECT_BYTES:
+                    raise ProjectError("the project is larger than 200 MB")
+                info = tarfile.TarInfo(name)
+                info.size = path.stat().st_size
+                info.mode = 0o755 if os.access(path, os.X_OK) else 0o644
+                with path.open("rb") as handle:
+                    archive.addfile(info, handle)
+        return buffer.getvalue()
+
+    def add_dependency(self, requirement: str) -> str:
+        """Write one requirement into the manifest and return the new text's path. Changes nothing else."""
+        path = self.root / self.manifest
+        text = path.read_text(encoding="utf-8")
+        if self.manifest == "requirements.txt":
+            path.write_text(text + ("" if text.endswith("\n") or not text else "\n") + requirement + "\n", encoding="utf-8")
+            return self.manifest
+        before = tomllib.loads(text)
+        new = _insert_dependency(text, requirement)
+        after = tomllib.loads(new)
+        expected = before["project"]["dependencies"] + [requirement]
+        if after["project"]["dependencies"] != expected:
+            raise ProjectError("couldn't add the requirement to pyproject.toml without changing something else")
+        before["project"]["dependencies"] = after["project"]["dependencies"] = []
+        if before != after:
+            raise ProjectError("adding the requirement would have changed other settings")
+        path.write_text(new, encoding="utf-8")
+        return self.manifest
+
+
+def _insert_dependency(text: str, requirement: str) -> str:
+    section = re.search(r"(?m)^\[project\][ \t]*(#.*)?$", text)
+    if not section:
+        raise ProjectError("no [project] section in pyproject.toml")
+    start = re.compile(r"(?m)^dependencies[ \t]*=[ \t]*\[").search(text, section.end())
+    if not start:
+        raise ProjectError("dependencies isn't a plain list in pyproject.toml")
+    end = _closing_bracket(text, start.end())
+    body = text[start.end():end]
+    if "\n" in body:
+        lines = body.rstrip().rstrip(",")
+        indent = re.search(r"\n([ \t]+)\S", body)
+        pad = indent.group(1) if indent else "    "
+        return f'{text[:start.end()]}{lines}{"," if lines.strip() else ""}\n{pad}"{requirement}",\n{text[end:]}'
+    inner = body.strip().rstrip(",")
+    return f'{text[:start.end()]}{inner + ", " if inner else ""}"{requirement}"{text[end:]}'
+
+
+def _closing_bracket(text: str, i: int) -> int:
+    """Index of the list's closing bracket, ignoring brackets inside strings and comments."""
+    quote = ""
+    while i < len(text):
+        c = text[i]
+        if quote:
+            quote = "" if c == quote else quote
+        elif c in "\"'":
+            quote = c
+        elif c == "#":
+            i = text.find("\n", i)
+            if i < 0:
+                break
+        elif c == "]":
+            return i
+        i += 1
+    raise ProjectError("the dependencies list in pyproject.toml never closes")

@@ -1,0 +1,211 @@
+"""The clean machine: a throwaway container that has nothing but the project's own files.
+
+Rules this file keeps:
+- Nothing from this computer is mounted. Files go in as a tar stream, results come out as text.
+- New packages come as wheels only, so no setup script ever runs.
+- From the moment a new package is installed, the machine has no network.
+- Every container and the volume are removed at the end, also after an error.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import shlex
+import subprocess
+import time
+import uuid
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+
+from .project import Project
+
+IMAGE = "python:3.12"
+USER = "1000:1000"
+_PIN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*==[A-Za-z0-9][A-Za-z0-9.!+_-]*$")
+_OUTPUT_LIMIT = 20_000
+# Decoy keys. They open nothing. A package that reads one while being imported is after real ones.
+DECOYS = (".aws/credentials", ".ssh/id_rsa", ".netrc", ".config/gh/hosts.yml", ".git-credentials", ".pypirc")
+
+
+class TrialError(Exception):
+    """The clean machine itself failed, so nothing can be said about the library."""
+
+
+@dataclass(frozen=True)
+class Step:
+    ok: bool
+    seconds: float
+    output: str
+    timed_out: bool = False
+
+    @property
+    def passed(self) -> int | None:
+        found = re.findall(r"(\d+) passed", self.output)
+        return int(found[-1]) if found else None
+
+    def tail(self, lines: int = 12) -> str:
+        return "\n".join(self.output.strip().splitlines()[-lines:])
+
+
+@dataclass(frozen=True)
+class Package:
+    name: str
+    version: str
+    replaces: str = ""  # the version the project had before, if any
+
+    @property
+    def pin(self) -> str:
+        return f"{self.name}=={self.version}"
+
+
+@dataclass
+class Probe:
+    modules: list[str] = field(default_factory=list)
+    seen: list[dict] = field(default_factory=list)
+    errors: dict[str, str] = field(default_factory=dict)
+
+    as_dict = asdict
+
+
+class CleanMachine:
+    """One volume and a series of short-lived containers on it. Use it as a context manager."""
+
+    def __init__(self, image: str = IMAGE, memory: str = "1500m"):
+        self.image, self.memory = image, memory
+        self.id = f"taster-{uuid.uuid4().hex[:10]}"
+        self._count = 0
+
+    def __enter__(self) -> "CleanMachine":
+        self._docker(["volume", "create", "--label", "taster=1", self.id])
+        try:
+            self._run("mkdir -p /work/project /work/home /work/wheels && chown -R 1000:1000 /work", root=True)
+        except BaseException:
+            self.__exit__()
+            raise
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        for args in (["rm", "-f", *self._names()], ["volume", "rm", "-f", self.id]):
+            subprocess.run(["docker", *args], capture_output=True, timeout=60)
+
+    # -- the steps, in order ----------------------------------------------------------------
+
+    def load(self, project: Project) -> None:
+        step = self._run("tar -xf - -C /work/project", stdin=project.tar())
+        if not step.ok:
+            raise TrialError(f"couldn't copy the project in: {step.tail(3)}")
+
+    def install_project(self, command: str, timeout: int = 420) -> Step:
+        return self._run(f"python -m venv /work/venv && . /work/venv/bin/activate && {command}", network=True, timeout=timeout)
+
+    def test(self, command: str, timeout: int = 420) -> Step:
+        return self._run(f". /work/venv/bin/activate && {command}", timeout=timeout)
+
+    def resolve(self, requirement: str) -> tuple[list[Package], Step]:
+        """What pip would add or change. Reads package metadata only; installs nothing."""
+        step = self._run(
+            ". /work/venv/bin/activate && pip list --format json --disable-pip-version-check && echo TASTER-SPLIT && "
+            "pip install --dry-run --quiet --disable-pip-version-check --only-binary :all: --report - "
+            f"-- {shlex.quote(requirement)}",
+            network=True, timeout=180, limit=20_000_000,
+        )
+        if not step.ok:
+            return [], step
+        before, _, report = step.output.partition("TASTER-SPLIT")
+        have = {_key(p["name"]): p["version"] for p in _first_json(before)}
+        found = [
+            Package(i["metadata"]["name"], i["metadata"]["version"], have.get(_key(i["metadata"]["name"]), ""))
+            for i in _first_json(report)["install"]
+        ]
+        return found, step
+
+    def install(self, packages: list[Package]) -> Step:
+        """Fetch the exact wheels with the network on, then install them with it off."""
+        pins = [p.pin for p in packages]
+        bad = [p for p in pins if not _PIN.match(p)]
+        if bad:
+            raise TrialError(f"unexpected package name or version: {bad[0]!r}")
+        joined = " ".join(shlex.quote(p) for p in pins)
+        fetch = self._run(
+            f"pip download --quiet --disable-pip-version-check --no-deps --only-binary :all: -d /work/wheels {joined}",
+            network=True, timeout=300,
+        )
+        if not fetch.ok:
+            return fetch
+        return self._run(
+            ". /work/venv/bin/activate && pip install --quiet --disable-pip-version-check --no-index "
+            f"--find-links /work/wheels --no-deps {joined}", timeout=180,
+        )
+
+    def probe(self, names: list[str]) -> Probe:
+        script = (Path(__file__).parent / "probe.py").read_bytes()
+        decoys = " && ".join(
+            f"mkdir -p {shlex.quote(str(Path('/work/home', d).parent))} && echo decoy-not-a-real-key > /work/home/{d}" for d in DECOYS
+        )
+        step = self._run(
+            f"{decoys} && cat > /tmp/probe.py && SITE=$(ls -d /work/venv/lib/python3*/site-packages) && "
+            f"python -I -S /tmp/probe.py $SITE /work/home {' '.join(shlex.quote(n) for n in names)}",
+            stdin=script, timeout=180,
+        )
+        found = re.findall(r"(?m)^TASTER (\{.*\})$", step.output)
+        if not found:
+            raise TrialError("importing the library ended the check early: " + (step.tail(4) or "no output"))
+        return Probe(**json.loads(found[-1]))
+
+    # -- plumbing -----------------------------------------------------------------------------
+
+    def _run(self, script: str, *, network: bool = False, root: bool = False, stdin: bytes | None = None,
+             timeout: int = 120, limit: int = _OUTPUT_LIMIT) -> Step:
+        self._count += 1
+        name = f"{self.id}-{self._count}"
+        args = [
+            "run", "--rm", "--init", "--pull", "never", "--name", name, "--label", "taster=1",
+            "--network", "bridge" if network else "none",
+            "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--read-only", "--tmpfs", "/tmp:size=256m",
+            "--memory", self.memory, "--memory-swap", self.memory, "--pids-limit", "256", "--cpus", "2",
+            "--volume", f"{self.id}:/work", "--workdir", "/work/project" if self._count > 1 else "/",
+            "--env", "HOME=/work/home", "--env", "PIP_NO_CACHE_DIR=1", "--env", "PYTHONDONTWRITEBYTECODE=1",
+        ]
+        args += ["--cap-add", "CHOWN"] if root else ["--user", USER]
+        args += ["-i"] if stdin is not None else []
+        started = time.monotonic()
+        try:
+            done = subprocess.run(
+                ["docker", *args, self.image, "sh", "-c", script], input=stdin if stdin is not None else None,
+                stdin=subprocess.DEVNULL if stdin is None else None,
+                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=timeout,
+            )
+        except subprocess.TimeoutExpired as error:
+            subprocess.run(["docker", "rm", "-f", name], capture_output=True, timeout=60)
+            text = (error.stdout or b"").decode("utf-8", "replace")
+            return Step(False, time.monotonic() - started, text[-limit:], timed_out=True)
+        except OSError as error:
+            raise TrialError(f"Docker isn't available: {error}") from error
+        text = done.stdout.decode("utf-8", "replace")
+        if done.returncode == 125:  # Docker's own failure, not the command's
+            raise TrialError(f"Docker couldn't start the clean machine: {text.strip()[-300:]}")
+        return Step(done.returncode == 0, time.monotonic() - started, text[-limit:])
+
+    def _docker(self, args: list[str]) -> None:
+        try:
+            subprocess.run(["docker", *args], capture_output=True, check=True, timeout=60)
+        except (OSError, subprocess.SubprocessError) as error:
+            raise TrialError(f"Docker isn't available: {error}") from error
+
+    def _names(self) -> list[str]:
+        return [f"{self.id}-{n}" for n in range(1, self._count + 1)]
+
+
+def _key(name: str) -> str:
+    return re.sub(r"[-_.]+", "-", name).lower()
+
+
+def _first_json(text: str):
+    """The first JSON value in mixed output (pip may print a warning before it)."""
+    for match in re.finditer(r"[\[{]", text):
+        try:
+            return json.JSONDecoder().raw_decode(text[match.start():])[0]
+        except ValueError:
+            continue
+    raise TrialError("pip gave no readable report")

@@ -1,0 +1,27 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "taster"
+version = "0.1.0"
+description = "Tries a library on a clean machine before you add it to your project."
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.optional-dependencies]
+test = ["pytest>=8"]
+
+[project.scripts]
+taster = "taster.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+taster = ["probe.py"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = ["docker: starts real containers (slow, needs Docker and PyPI)"]
