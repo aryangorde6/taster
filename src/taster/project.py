@@ -6,6 +6,7 @@ import hashlib
 import io
 import os
 import re
+import shlex
 import subprocess
 import tarfile
 import tomllib
@@ -16,6 +17,8 @@ from pathlib import Path
 _SECRET = re.compile(r"(^|/)(\.env(\..+)?|\.netrc|id_[a-z0-9]+|credentials.*\.json|service-account.*\.json|.+\.(pem|key|p12))$")
 _SECRET_OK = re.compile(r"(^|/)\.env\.(example|sample|template)$")
 _SKIP_DIRS = {".git", ".venv", "venv", "node_modules", "__pycache__", ".pytest_cache", "dist", "build"}
+_PYTEST = re.compile(r"(?mi)^\s*pytest\b(?!-)")
+_FOR_TESTS = ("test", "tests", "testing", "dev")  # where projects list what their tests need
 MAX_PROJECT_BYTES = 200 * 1024 * 1024
 
 
@@ -41,12 +44,12 @@ class Project:
         if pyproject.is_file():
             data = tomllib.loads(pyproject.read_text(encoding="utf-8"))
             if "dependencies" in data.get("project", {}):
-                extras = data["project"].get("optional-dependencies", {})
-                extra = next((e for e in ("test", "tests", "dev") if e in extras), None)
-                target = f".[{extra}]" if extra else "."
-                return cls(root, install or f"pip install -e '{target}'", test or "python -m pytest -q", "pyproject.toml")
+                return cls(root, install or _install_command(data), test or "python -m pytest -q", "pyproject.toml")
         if requirements.is_file():
-            return cls(root, install or "pip install -r requirements.txt", test or "python -m pytest -q", "requirements.txt")
+            files = [f for f in ("requirements.txt", "requirements-dev.txt", "requirements-test.txt") if (root / f).is_file()]
+            named = "".join((root / f).read_text(encoding="utf-8", errors="replace") for f in files)
+            command = "pip install" + "".join(f" -r {f}" for f in files) + ("" if _PYTEST.search(named) else " pytest")
+            return cls(root, install or command, test or "python -m pytest -q", "requirements.txt")
         raise ProjectError("no [project] dependencies in pyproject.toml, and no requirements.txt")
 
     def as_committed(self) -> "Project":
@@ -134,6 +137,32 @@ class Project:
             raise ProjectError("adding the requirement would have changed other settings")
         path.write_text(new, encoding="utf-8")
         return self.manifest
+
+
+def _install_command(data: dict) -> str:
+    """How to install a project with what its tests need, from its pyproject.toml."""
+    project, groups = data["project"], data.get("dependency-groups", {})
+    extras = project.get("optional-dependencies", {})
+    extra = next((e for e in _FOR_TESTS if e in extras), None)
+    wants = list(project["dependencies"]) + extras.get(extra, [])
+    # Without a build system the project is only a folder of code: its libraries go in, and it runs from where it is.
+    parts = ["-e", f".[{extra}]" if extra else "."] if "build-system" in data else wants
+    group = _group(groups, next((g for g in _FOR_TESTS if g in groups), ""))
+    parts += group
+    if not any(_PYTEST.search(w) for w in wants + group):
+        parts.append("pytest")
+    return "pip install " + " ".join(shlex.quote(p) for p in parts)
+
+
+def _group(groups: dict, name: str, seen: tuple[str, ...] = ()) -> list[str]:
+    """One [dependency-groups] list, with the groups it includes."""
+    found = []
+    for item in groups.get(name, []) if name not in seen else []:
+        if isinstance(item, str):
+            found.append(item)
+        elif "include-group" in item:
+            found += _group(groups, item["include-group"], (*seen, name))
+    return found
 
 
 def _may_travel(name: str) -> bool:
