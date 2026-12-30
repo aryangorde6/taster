@@ -18,6 +18,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from .agent import ADD, REFUSE, Report
+from .checks import admits
 from .project import Project, ProjectError
 from .services import ServiceError
 from .trial import TrialError, key
@@ -36,6 +37,11 @@ _VALUED = {
 }
 # Options that fetch from somewhere other than PyPI, which is all Taster can check.
 _ELSEWHERE = {"-i", "--index-url", "--extra-index-url", "--index", "--default-index", "-f", "--find-links"}
+
+
+_ITSELF = re.compile(
+    r"\b(pip[\d.]*\s[^\n;&|]*\binstall\b[^\n;&|]*(\s-e\b|--editable|\s-r\s*\S|--requirement|\s['\"]?\.)"
+    r"|(uv|poetry|pdm|pipenv)\s+(sync|install|run|lock))")
 
 
 class Unclear(Exception):
@@ -137,53 +143,59 @@ def declared(name: str, text: str) -> dict[str, str]:
     return {key(m[0]): line for line in lines if (m := re.match(r"[A-Za-z0-9][A-Za-z0-9._-]*", line))}
 
 
-def from_edit(tool_input: dict) -> list[str]:
-    """The libraries an edit of pyproject.toml or requirements.txt would add."""
+def _after_edit(tool_input: dict) -> tuple[Path, str] | None:
+    """The project file an edit touches, and the text it would have afterwards."""
     path = Path(tool_input.get("file_path", ""))
     if not MANIFESTS.match(path.name):
-        return []
-    before = path.read_text(encoding="utf-8") if path.is_file() else ""
-    after = tool_input["content"] if "content" in tool_input else before
+        return None
+    after = tool_input["content"] if "content" in tool_input else path.read_text(encoding="utf-8") if path.is_file() else ""
     for change in tool_input.get("edits") or [tool_input]:
         if change.get("old_string"):
             after = after.replace(change["old_string"], change.get("new_string", ""), -1 if change.get("replace_all") else 1)
-    have, wanted = declared(path.name, before), declared(path.name, after)
-    fresh = [line for name, line in wanted.items() if have.get(name) != line and name not in _own_name(after)]
-    return [re.sub(r"\s*;.*$", "", line) for line in fresh]
+    return path, after
 
 
-def _own_name(text: str) -> set[str]:
-    match = re.search(r'(?m)^name\s*=\s*["\']([^"\']+)', text)
-    return {key(match[1])} if match else set()
+def _new_lines(name: str, now: str, committed: str) -> list[str]:
+    """Libraries the project file names now that the last commit didn't."""
+    have, wanted = declared(name, committed), declared(name, now)
+    own = {key(m[1])} if (m := re.search(r'(?m)^name\s*=\s*["\']([^"\']+)', now)) else set()
+    return [re.sub(r"\s*;.*$", "", line) for lib, line in wanted.items() if have.get(lib) != line and lib not in own]
 
 
 def answer(event: dict, consider: Callable[[Project, str], Report], memory: "Memory | None" = None) -> dict | None:
-    """The reply for one tool call: None to let it through untouched, or a decision with the reason."""
-    tool, tool_input = event.get("tool_name", ""), event.get("tool_input") or {}
+    """The reply for one event: None to let it through untouched, or a decision with the reason."""
+    stopping = event.get("hook_event_name") == "Stop"
+    tool_input = event.get("tool_input") or {}
+    command = tool_input.get("command", "")
     try:
-        wants = libraries(tool_input.get("command", "")) if "command" in tool_input else from_edit(tool_input)
+        wants = libraries(command) if command else []
+        edit = None if command or stopping else _after_edit(tool_input)
     except Unclear as problem:
         return _reply("deny", f"Taster can't check this install: {problem}. Add libraries by name, in one plain command.")
     except (OSError, UnicodeDecodeError, KeyError) as problem:
         return _reply("ask", f"Taster couldn't read this change to the project's libraries: {type(problem).__name__}")
-    if not wants:
+    itself = bool(command and _ITSELF.search(command))
+    if not (wants or edit or itself or stopping):
         return None
-    if len(wants) > AT_ONCE:
-        return _reply("deny", f"That adds {len(wants)} libraries at once. Add at most {AT_ONCE} at a time, so each one can be tried.")
-    where = Path(tool_input.get("file_path") or event.get("cwd") or ".").resolve()
     try:
-        project = Project.load(_project_folder(where))
+        project = Project.load(_project_folder((edit[0] if edit else Path(event.get("cwd") or ".")).resolve())).as_committed()
     except ProjectError as problem:
-        return _reply("ask", f"Taster has no project to try this in: {problem}")
-    have = declared(project.manifest, (project.root / project.manifest).read_text(encoding="utf-8"))
+        return _reply("ask", f"Taster has no project to try this in: {problem}") if wants else None
+    committed = project.manifest_text()
+    if edit:
+        wants = _new_lines(project.manifest, edit[1], committed) if edit[0].name == project.manifest else _new_lines(edit[0].name, edit[1], "")
+    elif itself or stopping:  # libraries may have been written into the project file some other way
+        wants += _new_lines(project.manifest, (project.root / project.manifest).read_text(encoding="utf-8"), committed)
+    have = declared(project.manifest, committed)
+    wants = [want for want in dict.fromkeys(wants) if not _covered(want, have)]
+    if len(wants) > AT_ONCE and not stopping:
+        return _reply("deny", f"That adds {len(wants)} libraries at once. Add at most {AT_ONCE} at a time, so each one can be tried.")
     refused, unsure, fine, offered = [], [], [], False
     for want in wants:
-        if "command" in tool_input and _covered(want, have):
-            continue  # already one of the project's own libraries
         try:
             verdict, headline, instead = _judge(project, want, consider, memory)
         except (TrialError, ServiceError, ProjectError, ValueError) as problem:
-            unsure.append(f"{want}: Taster couldn't finish its check ({problem})")
+            unsure.append(f"{want}: Taster couldn't finish its check ({problem}).")
             continue
         if verdict == REFUSE:
             refused.append(f"{want}: don't add it. {headline}.")
@@ -194,12 +206,23 @@ def answer(event: dict, consider: Callable[[Project, str], Report], memory: "Mem
             offered = True
         else:
             fine.append(f"{want}: {headline}.")
+    advice = "" if offered else " Don't look for a way around this. Pick another library, write the few lines yourself, or tell the person."
+    if stopping:
+        return _at_the_end(refused, unsure, advice, again=bool(event.get("stop_hook_active")))
     if refused:
-        advice = "" if offered else " Don't look for a way around this. Pick another library, write the few lines yourself, or tell the person."
         return _reply("deny", " ".join(refused + unsure) + advice)
     if unsure:
         return _reply("ask", " ".join(unsure))
     return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": "Taster: " + " ".join(fine)}} if fine else None
+
+
+def _at_the_end(refused: list[str], unsure: list[str], advice: str, again: bool) -> dict | None:
+    """The last look, when the agent wants to stop: send it back once over a refused library, then tell the person."""
+    if refused and not again:
+        return {"decision": "block", "reason": "The project file now names a library Taster refuses. Take it out. " + " ".join(refused) + advice}
+    if refused or unsure:
+        return {"systemMessage": "Taster: look at this before you commit. " + " ".join(refused + unsure)}
+    return None
 
 
 def _judge(project: Project, want: str, consider: Callable[[Project, str], Report], memory: "Memory | None") -> tuple[str, str, str]:
@@ -209,16 +232,24 @@ def _judge(project: Project, want: str, consider: Callable[[Project, str], Repor
     report = consider(project, want)
     moved = report.verdict == ADD and bool(report.skipped)  # the version asked for was turned down on the way
     result = (report.verdict, report.headline, report.requirement if moved else "")
-    if memory and report.verdict in (ADD, REFUSE):
-        memory.put(project, want, result)
+    if memory and all(event.ok for event in report.events) or memory and report.verdict == REFUSE:
+        name = _split(want)[0]
+        tried = next((p.version for p in report.packages if key(p.name) == key(name)), "")
+        memory.put(project, want, result, tried)
         if moved:
-            memory.put(project, report.requirement, (ADD, report.headline, ""))
+            memory.put(project, report.requirement, (ADD, report.headline, ""), tried)
     return result
+
+
+def _split(want: str) -> tuple[str, str]:
+    """'lib[extra] >= 2' -> ('lib', '>=2')."""
+    match = re.match(r"([A-Za-z0-9][A-Za-z0-9._-]*)(?:\[[^\]]*\])?(.*)", want.replace(" ", ""))
+    return match[1], match[2]
 
 
 def _covered(want: str, have: dict[str, str]) -> bool:
     """Whether this is a library the project already names, asked for without a different version."""
-    name = re.match(r"[A-Za-z0-9][A-Za-z0-9._-]*", want)[0]
+    name = _split(want)[0]
     line = have.get(key(name))
     return line is not None and (want == name or want.replace(" ", "") == line.replace(" ", ""))
 
@@ -238,19 +269,30 @@ def _reply(decision: str, reason: str) -> dict:
 
 
 class Memory:
-    """Answers from the last day, so asking twice about the same library and the same project is instant."""
+    """Answers from the last day, for one project with one list of libraries.
+
+    An answer about a version also holds for a differently written request that would give the same version,
+    so `lib`, once tried, isn't tried again when the agent writes `lib>=2` into the project file.
+    """
 
     def __init__(self, path: Path | None = None):
         base = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
         self.path = path or base / "taster" / "answers.json"
 
     def get(self, project: Project, want: str) -> tuple[str, str, str] | None:
-        entry = self._read().get(self._id(project, want))
-        return tuple(entry["answer"]) if entry and time.time() - entry["at"] < REMEMBER_SECONDS else None
+        name, spec = _split(want)
+        known = [e for e in self._read().get(self._id(project), []) if e["name"] == key(name) and time.time() - e["at"] < REMEMBER_SECONDS]
+        exact = next((e for e in known if e["want"] == want.replace(" ", "")), None)
+        if exact:
+            return tuple(exact["answer"])
+        same = next((e for e in known if not e["answer"][2] and (not e["tried"] or admits(spec, e["tried"]))), None)
+        return tuple(same["answer"]) if same else None
 
-    def put(self, project: Project, want: str, result: tuple[str, str, str]) -> None:
-        known = {k: v for k, v in self._read().items() if time.time() - v["at"] < REMEMBER_SECONDS}
-        known[self._id(project, want)] = {"at": time.time(), "answer": list(result)}
+    def put(self, project: Project, want: str, result: tuple[str, str, str], tried: str) -> None:
+        now, known = time.time(), self._read()
+        known = {i: kept for i, entries in known.items() if (kept := [e for e in entries if now - e["at"] < REMEMBER_SECONDS])}
+        entry = {"at": now, "want": want.replace(" ", ""), "name": key(_split(want)[0]), "tried": tried, "answer": list(result)}
+        known.setdefault(self._id(project), []).insert(0, entry)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         fresh = self.path.with_suffix(f".{os.getpid()}")
         fresh.write_text(json.dumps(known), encoding="utf-8")
@@ -263,6 +305,5 @@ class Memory:
             return {}
 
     @staticmethod
-    def _id(project: Project, want: str) -> str:
-        manifest = (project.root / project.manifest).read_bytes()
-        return hashlib.sha256(b"\0".join([str(project.root).encode(), manifest, want.replace(" ", "").encode()])).hexdigest()
+    def _id(project: Project) -> str:
+        return hashlib.sha256(f"{project.root}\0{project.manifest_text()}".encode()).hexdigest()

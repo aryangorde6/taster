@@ -9,7 +9,7 @@ import re
 import subprocess
 import tarfile
 import tomllib
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 # Never copied into the clean machine, even when tracked by git.
@@ -29,6 +29,7 @@ class Project:
     install: str  # shell command, run on the clean machine from the project folder
     test: str
     manifest: str  # the file a new dependency is written to
+    committed: str | None = None  # that file as last committed, used instead of the one on disk when set
 
     @classmethod
     def load(cls, root: Path, install: str | None = None, test: str | None = None) -> "Project":
@@ -47,6 +48,20 @@ class Project:
         if requirements.is_file():
             return cls(root, install or "pip install -r requirements.txt", test or "python -m pytest -q", "requirements.txt")
         raise ProjectError("no [project] dependencies in pyproject.toml, and no requirements.txt")
+
+    def as_committed(self) -> "Project":
+        """The same project, with its list of libraries as last committed. Anything added since isn't trusted yet."""
+        try:
+            done = subprocess.run(["git", "-C", str(self.root), "show", f"HEAD:./{self.manifest}"], capture_output=True, timeout=30)
+        except (OSError, subprocess.SubprocessError):
+            return self
+        return replace(self, committed=done.stdout.decode("utf-8")) if done.returncode == 0 else self
+
+    def manifest_text(self) -> str:
+        return self.committed if self.committed is not None else (self.root / self.manifest).read_text(encoding="utf-8")
+
+    def _read(self, name: str) -> bytes:
+        return self.manifest_text().encode() if name == self.manifest else (self.root / name).read_bytes()
 
     def files(self) -> list[str]:
         """Paths to copy: what git tracks, or every file when it isn't a git repo. Secrets are left out."""
@@ -67,8 +82,7 @@ class Project:
         """Everything that decides what installing the project gives: the setup files, and which files exist."""
         parts = ["\n".join(self.files()).encode("utf-8", "surrogateescape")]
         for name in ("pyproject.toml", "requirements.txt", "setup.py", "setup.cfg", "uv.lock", "poetry.lock"):
-            path = self.root / name
-            parts.append(path.read_bytes() if path.is_file() else b"")
+            parts.append(self._read(name) if (self.root / name).is_file() else b"")
         return hashlib.sha256(b"\0".join(hashlib.sha256(p).digest() for p in parts)).digest()
 
     def tar(self) -> bytes:
@@ -82,11 +96,11 @@ class Project:
                 total += path.stat().st_size
                 if total > MAX_PROJECT_BYTES:
                     raise ProjectError("the project is larger than 200 MB")
+                data = self._read(name)
                 info = tarfile.TarInfo(name)
-                info.size = path.stat().st_size
+                info.size = len(data)
                 info.mode = 0o755 if os.access(path, os.X_OK) else 0o644
-                with path.open("rb") as handle:
-                    archive.addfile(info, handle)
+                archive.addfile(info, io.BytesIO(data))
         return buffer.getvalue()
 
     def add_dependency(self, requirement: str) -> str:

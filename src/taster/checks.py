@@ -114,3 +114,24 @@ def order(version: str) -> tuple[int, ...]:
     while len(numbers) > 1 and numbers[-1] == 0:
         numbers.pop()
     return tuple(numbers)
+
+
+def admits(spec: str, version: str) -> bool:
+    """Whether a version fits a requirement such as ">=1.2,<3". An empty spec fits everything."""
+    have = order(version)
+    for part in filter(None, (p.strip() for p in spec.split(","))):
+        sign, number = re.match(r"(===|[<>=!~]=|[<>])\s*(.*)", part).groups()
+        wild, want = number.endswith(".*"), order(number.removesuffix(".*"))
+        width = number.removesuffix(".*").count(".") + 1
+        same = _pad(have, width)[:width] == _pad(want, width)[:width] if wild else have == want
+        fits = {
+            "==": same, "===": same, "!=": not same, ">=": have >= want, "<=": have <= want, ">": have > want, "<": have < want,
+            "~=": have >= want and _pad(have, width)[:width - 1] == _pad(want, width)[:width - 1],
+        }[sign]
+        if not fits:
+            return False
+    return True
+
+
+def _pad(numbers: tuple[int, ...], width: int) -> tuple[int, ...]:
+    return numbers + (0,) * (width - len(numbers))

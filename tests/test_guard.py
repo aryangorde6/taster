@@ -1,11 +1,14 @@
 import json
+import subprocess
 
 import pytest
 
 from taster import guard
 from taster.agent import ADD, ASK_PERSON, REFUSE, Report
+from taster.checks import admits
 from taster.guard import Memory, Unclear, answer, libraries
 from taster.services import ServiceError
+from taster.trial import Package
 
 
 @pytest.mark.parametrize("command, found", [
@@ -114,6 +117,60 @@ def test_writing_a_library_into_the_project_file_counts_too(small_project):
     assert answer(edit, consider) is None
     write = {"tool_name": "Write", "tool_input": {"file_path": str(small_project / "requirements.txt"), "content": "idna\nlib==2  # x\n"}}
     assert decided(answer(write, consider))[0] == "deny" and "lib==2" in asked
+
+
+@pytest.fixture
+def repo(small_project):
+    for args in (["init", "-q"], ["add", "pyproject.toml", "shop.py", "tests"], ["-c", "user.name=t", "-c", "user.email=t@e.com", "commit", "-qm", "x"]):
+        subprocess.run(["git", *args], cwd=small_project, check=True)
+    path = small_project / "pyproject.toml"
+    path.write_text(path.read_text().replace('"idna>=3",', '"idna>=3", "lib>=1",'))  # as if a script had written it in
+    return small_project
+
+
+@pytest.mark.parametrize("command", ["pip install -e '.[test]'", "pip install -r requirements.txt", "uv sync", "uv run pytest", "python -m pip install ."])
+def test_a_library_slipped_into_the_project_file_is_caught_when_the_project_is_installed(repo, command):
+    consider, asked = judge(REFUSE)
+    assert decided(answer(bash(repo, command), consider))[0] == "deny" and asked == ["lib>=1"]
+
+
+def test_the_trial_starts_from_the_committed_list(repo):
+    def consider(project, want):
+        assert "lib" not in project.manifest_text() and b'"lib>=1"' not in project.tar()
+        return Report(want, "shop", REFUSE, "no")
+
+    assert decided(answer(bash(repo, "uv sync"), consider))[0] == "deny"
+
+
+def test_the_last_look_sends_the_agent_back_once_and_then_tells_the_person(repo):
+    stop = {"hook_event_name": "Stop", "cwd": str(repo)}
+    assert answer(stop, judge(REFUSE)[0])["decision"] == "block"
+    assert "systemMessage" in answer({**stop, "stop_hook_active": True}, judge(REFUSE)[0])
+    assert "systemMessage" in answer(stop, judge(ASK_PERSON)[0])
+    assert answer(stop, judge(ADD)[0]) is None
+    assert answer({**stop, "cwd": "/"}, None) is None
+
+
+def test_one_trial_covers_other_ways_to_ask_for_the_same_version(small_project, tmp_path):
+    memory, asked = Memory(tmp_path / "a.json"), []
+
+    def consider(project, want):
+        asked.append(want)
+        return Report(want, "shop", ADD, "ok", "lib>=2.1", packages=[Package("lib", "2.1")])
+
+    for want in ("lib", "'lib>=2'", "lib==2.1", "'lib[x]~=2.0'"):
+        assert decided(answer(bash(small_project, f"pip install {want}"), consider, memory))[0] is None
+    assert asked == ["lib"]
+    answer(bash(small_project, "pip install 'lib<2'"), consider, memory)
+    assert asked == ["lib", "lib<2"]
+
+
+@pytest.mark.parametrize("spec, version, fits", [
+    ("", "1.0", True), (">=1.2,<3", "2.9", True), (">=1.2,<3", "3.0", False), ("==1.2.*", "1.2.9", True), ("==1.2.*", "1.3", False),
+    ("~=2.1", "2.9", True), ("~=2.1", "3.0", False), ("~=2.1.0", "2.2", False), ("!=2.0", "2.0.0", False), ("==2.0", "2", True),
+])
+def test_which_versions_fit(spec, version, fits):
+    assert admits(spec, version) is fits
 
 
 def test_too_many_at_once(small_project):
