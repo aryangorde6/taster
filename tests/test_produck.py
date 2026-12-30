@@ -101,3 +101,10 @@ def test_moves_and_the_projects_behind_them_go_through_produck():
     assert produck.repositories(["o/r", "o/r", 'x" }) evil('])[0]["name"] == "o/r"
     assert '["o/r"]' in router.sent[1] and [c["service"] for c in produck.calls[1:]] == ["Exa", "GitHub"]
     assert produck.repositories([]) == []
+
+
+def test_when_the_project_search_is_refused_they_are_asked_for_one_by_one():
+    found = [{"name": "o/r", "stars": 900, "language": "Python", "fork": False}]
+    produck, router, waits = services({"status": 403}, {"status": 200, "found": found})
+    assert produck.repositories(["o/r"]) == found and not waits
+    assert '"github:get:/search/repositories"' in router.sent[0] and '"github:get:/repos/{owner}/{repo}"' in router.sent[1]

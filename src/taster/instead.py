@@ -24,7 +24,9 @@ _NAME = _FILLER + r"(?P<new>[A-Za-z0-9][\w.-]*)"
 _THING = r"(?:\s+(?:dependency|dependencies|library|package|module|usage|dep))?"
 _SWITCH = r"\b(?:replac|migrat|switch|swap|mov|chang|convert|port|transition|drop|remov|deprecat|ditch)\w*\b"
 _STANDARD = re.compile(r"^(?:the\s+)?(?:pythons?3?\s+)?(?:own\s+)?(?:standard|stdlib|std|built-?in|native)\b", re.I)
-_NOT_NAMES = {"python", "pythons", "use", "using", "support", "something", "another", "other", "custom", "own", "internal", "latest", "version"}
+_LEADS_TO = r"(?:with|by|to|for|in favou?r of|->|→|=>|(?:and|,)\s+(?:use|using|switch to|switching to|move to|moving to))"
+_NOT_NAMES = {"python", "pythons", "use", "using", "support", "something", "another", "other", "custom", "own", "internal", "latest", "version",
+              "fix", "make", "avoid", "allow", "get", "reduce", "improve", "address", "testing", "tests", "native", "it", "its", "this", "that"}
 
 
 @dataclass(frozen=True)
@@ -82,7 +84,7 @@ def rank(moves: list[Move], records: list[dict]) -> tuple[list[Option], Option |
 def _new_name(old: str, title: str) -> str:
     title = " ".join(re.sub(r"[`\"*]|['’](?=s\b)|(?<!\w)['’]|['’](?!\w)", "", title).split())
     was = r"(?<![\w@/.-])" + r"[-_. ]?".join(map(re.escape, re.split(r"[-_.]+", old))) + r"(?![\w/-])"
-    after = re.search(rf"{_SWITCH}[^.;]*?{was}{_THING}\s+(?:with|by|to|for|in favou?r of|->|→|=>)\s+(?P<rest>.+)", title, re.I)
+    after = re.search(rf"(?:{_SWITCH}[^.;]*?{was}{_THING}\s*{_LEADS_TO}|^{was}\s*(?:->|→|=>))\s*(?P<rest>.+)", title, re.I)
     if after:
         if _STANDARD.match(after["rest"]):
             return OWN
@@ -91,10 +93,11 @@ def _new_name(old: str, title: str) -> str:
         found = re.search(
             rf"\b(?:us|adopt|prefer|depend|switch|mov|migrat|chang)\w*\s+(?:on\s+|to\s+|over to\s+)?{_NAME}\s+(?:\w+\s+)?"
             rf"(?:as (?:a |an |the )?(?:drop-?in )?(?:replacement|alternative|substitute) (?:for|to|of)|instead of|in place of|in lieu of|"
-            rf"rather than|over)\s+{_FILLER}{was}", title, re.I)
+            rf"rather than|over)\s+{_FILLER}{was}", title, re.I) or re.search(
+            rf"\b(?:switch|mov|migrat|chang|convert)\w*\s+to\s+{_NAME}\s+from\s+{was}", title, re.I)
     if not found:
         return ""
     new = re.sub(r"\.io$", "", found["new"].rstrip(".-_"))
-    if key(new) == key(old) or new.lower() in _NOT_NAMES or re.fullmatch(r"v?\d[\d.]*", new):
+    if key(new) == key(old) or new.lower() in _NOT_NAMES or re.fullmatch(r"v?\d[\d.]*|cve-.*", new, re.I):
         return ""
-    return OWN if new.lower() in sys.stdlib_module_names else new
+    return OWN if new.lower().split(".")[0] in sys.stdlib_module_names else new

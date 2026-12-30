@@ -32,6 +32,11 @@ def record(name, stars=5000, language="Python", fork=False):
     ("orjson", "Replace orjson with the standard `json` module", OWN),
     ("orjson", "Replace vulnerable orjson with standard library JSON", OWN),
     ("orjson", "fix: replace orjson with stdlib json", OWN),
+    ("nose", "nose -> pytest", "pytest"),
+    ("pytz", "refactor: remove `pytz` and use standard library `zoneinfo`", OWN),
+    ("pytz", "Switch to zoneinfo from pytz", OWN),
+    ("pytz", "Replace pytz with datetime.timezone", OWN),
+    ("nose", "Drop nose and switch to pytest", "pytest"),
 ])
 def test_what_a_title_says_they_moved_to(old, title, new):
     assert [m.new for m in read(old, [page(title, "o/r")])] == [new]
@@ -46,6 +51,9 @@ def test_what_a_title_says_they_moved_to(old, title, new):
     ("pdfkit", "refactor: replace @react-pdf/pdfkit fork with upstream pdfkit"),
     ("pdfkit", "Replace @react-pdf/pdfkit with weasyprint"),
     ("jose", "Replace python-jose with PyJWT"),
+    ("PyPDF2", "Upgrade from PyPDF2 to fix CVE-2023-36464"),
+    ("PyPDF2", "Replace PyPDF2 for CVE-2023-36464"),
+    ("lib", "Bump lib from 1.0 to 2.0"),
 ])
 def test_titles_that_name_no_move(old, title):
     assert read(old, [page(title, "o/r")]) == []
@@ -135,3 +143,12 @@ def test_without_proof_it_says_so_and_offers_nothing(small_project, services, wo
 def test_a_library_that_passes_starts_no_search(small_project):
     report, _ = run(small_project, services=FakeServices(down=("Exa",)))
     assert report.verdict == ADD and not report.instead_note
+
+
+def test_a_very_long_title_is_read_quickly():
+    import time
+
+    started = time.monotonic()
+    for title in ("Replace lib with " + "a " * 20000, "use " * 12000 + "x instead of lib", "Replace " + "lib " * 10000, "the " * 12000 + "lib"):
+        read("lib", [page(title, "o/r")])
+    assert time.monotonic() - started < 2
