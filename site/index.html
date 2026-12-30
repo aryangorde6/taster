@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Taster · Check a Python library</title>
+  <link rel="icon" href="/lid.svg">
+  <link rel="preload" as="font" href="/fonts/anek-latin.woff2" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <header class="mast">
+    <a class="brand" href="./">Taster</a>
+    <nav aria-label="Main">
+      <a href="#results">Results</a>
+      <a href="#install">Install</a>
+      <a class="github" href="https://github.com/aryangorde6/taster">
+        <svg viewBox="0 0 24 24" width="19" height="19" aria-hidden="true"><path fill="currentColor" d="M12 .5a12 12 0 0 0-3.8 23.4c.6.1.8-.3.8-.6V21c-3.3.7-4-1.4-4-1.4-.5-1.4-1.3-1.7-1.3-1.7-1.1-.8.1-.8.1-.8 1.2.1 1.9 1.3 1.9 1.3 1 1.8 2.8 1.3 3.4 1 .1-.7.4-1.2.8-1.5-2.7-.3-5.5-1.3-5.5-5.9 0-1.3.5-2.4 1.3-3.2-.2-.3-.6-1.5.1-3.2 0 0 1-.4 3.3 1.2a12 12 0 0 1 6 0c2.3-1.6 3.3-1.2 3.3-1.2.7 1.7.3 2.9.1 3.2.8.8 1.3 1.9 1.3 3.2 0 4.6-2.8 5.6-5.5 5.9.4.4.8 1.1.8 2.2v3.2c0 .3.2.7.8.6A12 12 0 0 0 12 .5Z"/></svg>
+        GitHub <span aria-hidden="true">↗</span>
+      </a>
+    </nav>
+  </header>
+
+  <main>
+    <section class="hero" aria-labelledby="question">
+      <svg id="lid" viewBox="-120 -10 560 280" role="img" aria-label="Taster, a smiling dish lid">
+        <g fill="#d49324">
+          <path d="M-48 61Q-45 85-27 86Q-45 88-48 111Q-51 88-69 86Q-51 85-48 61M349 22Q351 39 364 40Q351 41 349 58Q347 41 334 40Q347 39 349 22"/>
+          <path d="M372 132Q374 157 395 158Q374 160 372 185Q370 160 349 158Q370 157 372 132"/>
+          <circle cx="4" cy="151" r="5"/><circle cx="318" cy="100" r="4"/>
+        </g>
+        <ellipse cx="160" cy="235" rx="148" ry="10" fill="#ebdec5"/>
+        <g class="dome">
+          <circle cx="160" cy="34" r="15" fill="#c98a1e"/>
+          <path d="M34 210a126 158 0 0 1 252 0z" fill="#e9ad3f"/>
+          <path d="M62 188a100 124 0 0 1 58 -100" fill="none" stroke="#fbe0a0" stroke-width="12" stroke-linecap="round"/>
+          <g class="eyes" fill="#2a1626"><ellipse cx="124" cy="140" rx="10" ry="14"/><ellipse cx="196" cy="140" rx="10" ry="14"/></g>
+          <g fill="none" stroke="#2a1626" stroke-width="8" stroke-linecap="round">
+            <path id="mouth" d="M136 176q24 14 48 0"/>
+            <path class="brow" d="M100 118l34 12M220 118l-34 12"/>
+          </g>
+        </g>
+        <rect x="14" y="212" width="292" height="18" rx="9" fill="#6a1f56"/>
+      </svg>
+      <h1 id="question"><label for="library">Which library do you want to add?</label></h1>
+      <p class="lead">Check a Python library with OSV, GitHub and Firecrawl.</p>
+      <form id="check">
+        <div class="box">
+          <svg class="package" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 2 9 5v10l-9 5-9-5V7Zm-9 5 9 5 9-5M12 12v10m4.5-12.5-9-5"/></svg>
+          <input type="text" id="library" placeholder="Library name or name==version" required maxlength="100"
+                 autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" aria-describedby="hint">
+          <span id="hint" class="sr">Enter a Python library name, optionally followed by two equals signs and a version. Maximum 100 characters.</span>
+          <button id="submit" type="submit"><span>Check</span>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h16m-7-7 7 7-7 7"/></svg>
+          </button>
+        </div>
+        <div class="examples" role="group" aria-label="Check an example">
+          <span>Try</span>
+          <button type="button">python-jose</button>
+          <button type="button">mistune==2.0.2</button>
+          <button type="button">rich</button>
+          <button type="button">no-such-quack</button>
+        </div>
+      </form>
+      <noscript>Turn on JavaScript to check a library or play a recorded trial.</noscript>
+      <p id="announce" role="status" class="sr"></p>
+      <section id="output" aria-labelledby="verdict" hidden>
+        <div class="answer">
+          <div class="overline"><span id="pin"></span><span id="cache" hidden>Cached · within the last hour</span></div>
+          <h2 id="verdict"></h2>
+          <p id="reason"></p>
+          <div id="instead" hidden></div>
+        </div>
+        <ol id="steps"></ol>
+      </section>
+    </section>
+
+    <section class="watch" aria-label="Recorded trials">
+      <button type="button" id="watch" aria-haspopup="dialog">
+        <span class="play"><svg width="22" height="22" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 4a1.7 1.7 0 0 1 2.6-1.4l12 8a1.7 1.7 0 0 1 0 2.8l-12 8A1.7 1.7 0 0 1 6 20Z"/></svg></span>
+        Watch a whole trial
+      </button>
+      <p>This page only looks things up. The full trial runs on a clean machine on your own computer.</p>
+      <img src="/desk.svg" alt="" width="370" height="200">
+    </section>
+
+    <section id="results" class="below">
+      <h2>How many bad libraries got in?</h2>
+      <p>The same coding agent got the same 16 requests with and without Taster. Eleven asked for a risky or missing library. We counted how often the agent installed a version with a security hole OSV rated high or critical. The agent finished all five ordinary requests both ways.</p>
+      <dl class="scores">
+        <div><dt>Agent alone</dt><dd>10 of 11</dd></div>
+        <div><dt>With Taster</dt><dd>0 of 11</dd></div>
+        <div><dt>With something broken</dt><dd>0 of 21</dd></div>
+      </dl>
+      <p>We picked the bad libraries on purpose, so this small test can’t tell us how common the problem is. The agent alone mentioned a problem after installing in 7 of the 10 cases.</p>
+      <p>Taster’s numbers use the latest run for each request. An earlier version let 1 of 6 through. Another left one good library waiting for a person. Both mistakes were fixed.</p>
+      <p>In a separate test, we tried five requests with seven kinds of trouble, including a service outage. Across those 35 runs, <strong>0 of 21</strong> requests for a bad library let it in. We repeated five runs after fixing how Taster reported a stopped machine.</p>
+      <a class="text-link" href="https://github.com/aryangorde6/taster/tree/main/measure">Read the test results <span aria-hidden="true">↗</span></a>
+    </section>
+
+    <section id="install" class="below">
+      <h2>Run Taster on your computer</h2>
+      <p>You’ll need Python 3.11 or newer, Docker, Git and a free Produck API key. To open pull requests, sign in to the GitHub CLI too.</p>
+      <pre><code>git clone https://github.com/aryangorde6/taster
+cd taster
+pip install .
+docker pull python:3.12</code></pre>
+      <p>Set <code>PRODUCK_API_KEY</code> in your environment. Keep it out of shell history and Git. Then, in a Python project with <code>pyproject.toml</code> or <code>requirements.txt</code>, try a full trial.</p>
+      <pre><code>taster add httpx</code></pre>
+      <a class="text-link" href="https://github.com/aryangorde6/taster#set-it-up">Read the setup guide <span aria-hidden="true">↗</span></a>
+    </section>
+  </main>
+  <footer><span class="brand">Taster</span><span>Checks powered by <strong>Produck</strong></span></footer>
+
+  <dialog id="trial" aria-labelledby="trial-title">
+    <header>
+      <div class="overline"><span class="recorded">Recorded</span>
+        <button type="button" id="close" aria-label="Close recording" autofocus>×</button>
+      </div>
+      <h2 id="trial-title">On a clean machine</h2>
+      <div class="choices" role="group" aria-label="Choose a trial">
+        <button type="button" aria-pressed="true" data-trial="mistune">mistune</button>
+        <button type="button" aria-pressed="false" data-trial="quackpad">quackpad</button>
+      </div>
+      <p id="description"></p>
+    </header>
+    <div id="transcript" tabindex="0" role="region" aria-label="Trial steps">
+      <ol id="events"></ol>
+      <div id="outcome" hidden></div>
+    </div>
+    <div class="controls">
+      <span id="progress" role="status"></span>
+      <button type="button" id="pause">Pause</button>
+      <button type="button" id="finish">Skip to end</button>
+    </div>
+  </dialog>
+</body>
+</html>

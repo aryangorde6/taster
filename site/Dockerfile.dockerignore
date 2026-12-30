@@ -1,0 +1,16 @@
+**
+!src/taster/__init__.py
+!src/taster/checks.py
+!src/taster/services.py
+!src/taster/produck.py
+!src/taster/router.py
+!src/taster/trial.py
+!src/taster/project.py
+!site/server.py
+!site/index.html
+!site/style.css
+!site/app.js
+!site/desk.svg
+!site/lid.svg
+!site/fonts/*
+!site/recorded/*

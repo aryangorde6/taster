@@ -1,0 +1,284 @@
+"""Exercise the real HTTP handler and Taster checks without contacting any services."""
+
+import http.client
+import importlib.util
+import json
+import threading
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+from urllib.parse import urlencode
+
+import pytest
+
+from taster.services import ServiceError
+
+SITE = Path(__file__).parents[1] / "site"
+spec = importlib.util.spec_from_file_location("taster_site", SITE / "server.py")
+site = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(site)
+
+SECRET = "sentinel-for-leak-tests"
+HOSTILE = "<img src=x onerror=alert(1)>"
+
+
+class FakeServices:
+    def __init__(self):
+        self.records = []
+        self.page_status = 200
+        self.calls = []
+        self.gate = threading.Event()
+        self.gate.set()
+
+    def holes(self, packages):
+        self.calls.append(packages)
+        return {packages[0]: self.records}
+
+    def repository(self, owner, name):
+        assert (owner, name) == ("org", "lib")
+        return {"pushed_at": datetime.now(timezone.utc).isoformat(), "license": {"spdx_id": "MIT"},
+                "html_url": "https://github.com/org/lib"}
+
+    def page(self, url):
+        assert url.startswith("https://pypi.org/project/")
+        assert self.gate.wait(3)
+        return self.page_status, "Documentation"
+
+
+@pytest.fixture
+def app(monkeypatch):
+    fake = FakeServices()
+
+    def metadata(name, version):
+        if name == "missing":
+            return None
+        if name == "offline":
+            raise OSError(SECRET)
+        return site.Package(name, version or "2.0", links=("https://github.com/org/lib",))
+
+    monkeypatch.setenv("PRODUCK_API_KEY", SECRET)
+    monkeypatch.setattr(site, "metadata", metadata)
+    monkeypatch.setattr(site, "connect", lambda deadline: fake)
+    with site.Server(("127.0.0.1", 0)) as server:
+        thread = threading.Thread(target=server.serve_forever, args=(0.01,))
+        thread.start()
+        try:
+            yield server, fake
+        finally:
+            fake.gate.set()
+            server.shutdown()
+            thread.join()
+
+
+def open_response(app, path, **headers):
+    conn = http.client.HTTPConnection(*app[0].server_address, timeout=4)
+    conn.request("GET", path, headers=headers)
+    return conn.getresponse()
+
+
+def get(app, path, status=200, **headers):
+    with open_response(app, path, **headers) as response:
+        assert response.status == status
+        assert response.headers["X-Frame-Options"] == "DENY"
+        assert response.headers["X-Content-Type-Options"] == "nosniff"
+        assert response.headers["Referrer-Policy"] == "no-referrer"
+        policy = response.headers["Content-Security-Policy"]
+        assert "script-src 'self'" in policy and "frame-ancestors 'none'" in policy
+        assert "unsafe-" not in policy
+        data = response.read()
+        assert SECRET.encode() not in data and SECRET not in str(response.headers)
+        return data
+
+
+def stream(app, name):
+    data = get(app, "/api/check?" + urlencode({"library": name}))
+    assert data.endswith(b"\n\n")
+    events = [json.loads(line.removeprefix(b"data: ")) for line in data.splitlines() if line]
+    assert events[-1]["type"] == "answer"
+    for event in events[:-1]:
+        assert event["type"] == "step" and event["seconds"] >= 0
+        assert event["what"] and event["findings"]
+        for finding in event["findings"]:
+            assert site.LINK.fullmatch(finding["link"])
+    return events[:-1], events[-1]
+
+
+def test_good_and_cached(app):
+    steps, answer = stream(app, "Lib_A")
+    assert {s["source"] for s in steps} == {"OSV", "GitHub", "Firecrawl"}
+    assert all(s["ok"] for s in steps)
+    assert answer["library"] == "lib-a" and answer["version"] == "2.0"
+    assert answer["verdict"] == "no known problem" and answer["instead"] is None
+    assert stream(app, "lib.a") == (steps, answer)
+    assert app[1].calls == [[("lib-a", "2.0")]]
+    assert stream(app, "lib-a==1.2.3")[1]["version"] == "1.2.3"
+    assert len(app[1].calls) == 2
+
+
+def test_bad_library_and_hostile_summary(app):
+    app[1].records = [{"id": "GHSA-test", "database_specific": {"severity": "HIGH"}, "summary": HOSTILE}]
+    steps, answer = stream(app, "lib==1.0")
+    assert answer["verdict"] == "refuse" and HOSTILE in answer["headline"]
+    issue = next(s for s in steps if s["source"] == "OSV")["findings"][0]
+    assert issue["level"] == "block"
+    assert issue["link"] == "https://osv.dev/vulnerability/GHSA-test"
+
+
+def test_missing_project_and_failed_pypi(app):
+    steps, answer = stream(app, "missing")
+    assert len(steps) == 1 and steps[0]["source"] == "PyPI"
+    assert answer["verdict"] == "refuse" and "missing" in answer["headline"]
+    steps, answer = stream(app, "offline")
+    assert not steps[0]["ok"] and answer["verdict"] == "ask" and "PyPI" in answer["headline"]
+    assert not app[1].calls
+
+
+def test_down_service_even_with_a_block(app, monkeypatch, capsys):
+    def down(*args):
+        raise ServiceError("GitHub", SECRET)
+
+    monkeypatch.setattr(app[1], "repository", down)
+    app[1].records = [{"id": "MAL-1"}]
+    steps, answer = stream(app, "lib")
+    assert any(not s["ok"] for s in steps)
+    assert answer["verdict"] == "ask" and "GitHub" in answer["headline"]
+    monkeypatch.setattr(site, "connect", down)
+    steps, answer = stream(app, "other")
+    assert len(steps) == 3 and not any(s["ok"] for s in steps)
+    assert answer["verdict"] == "ask"
+    assert capsys.readouterr() == ("", "")
+
+
+def test_failed_page_and_untrusted_links(app, monkeypatch):
+    app[1].page_status = 502
+    monkeypatch.setattr(app[1], "repository", lambda *args: {
+        "archived": True, "pushed_at": "2020-01-01T00:00:00Z", "html_url": "https://github.com@evil.test/"
+    })
+    steps, answer = stream(app, "lib")
+    assert "evil.test" not in str(steps)
+    assert answer["verdict"] == "ask" and "Firecrawl" in answer["headline"]
+
+
+def test_key_in_successful_response_is_redacted_too(app):
+    app[1].records = [{"id": "GHSA-test", "summary": SECRET, "database_specific": {"severity": "MODERATE"}}]
+    steps, answer = stream(app, "lib")
+    assert "[redacted]" in answer["headline"] and answer["verdict"] == "ask"
+
+
+def test_stream_starts_before_the_last_service_finishes(app):
+    app[1].gate.clear()
+    with open_response(app, "/api/check?library=lib") as response:
+        assert response.headers.get_content_type() == "text/event-stream"
+        first = json.loads(response.readline().removeprefix(b"data: "))
+        assert first["source"] in ("OSV", "GitHub") and first["ok"]
+        app[1].gate.set()
+        assert b'"type": "answer"' in response.read()
+
+
+def test_stalled_service_has_a_deadline(app, monkeypatch):
+    app[1].gate.clear()
+    monkeypatch.setattr(site, "DEADLINE", 0.15)
+    start = time.monotonic()
+    _, answer = stream(app, "slow")
+    assert time.monotonic() - start < 2
+    assert answer["verdict"] == "ask" and "Firecrawl" in answer["headline"]
+
+
+def test_bad_input_never_starts_work(app):
+    for value in ("", "../x", "--help", "a-", "a.", "_lib", "x==", "x==no", "lib==1..2", "a==1|whoami",
+                  "a==1&b=c", "x\n", "x==1==1", "rich[all]", "https://example.org", "é", "x" * 101):
+        get(app, "/api/check?" + urlencode({"library": value}), 400)
+    for query in ("", "x=lib", "library=a&library=b", "library=rich&extra=1"):
+        get(app, "/api/check?" + query, 400)
+    get(app, "/api/check?library=test", 403, **{"Sec-Fetch-Site": "cross-site"})
+    assert not app[0].runs
+    assert site.parse("library=" + "x" * 100) == ("x" * 100, "")
+    assert site.parse("library=Foo==2.0rc1.post1") == ("foo", "2.0rc1.post1")
+
+
+def test_limits_and_expiry(app, monkeypatch):
+    server, fake = app
+    monkeypatch.setattr(site, "PER_VISITOR", 1)
+    monkeypatch.setattr(site, "TOTAL", 2)
+    stream(app, "one")
+    get(app, "/api/check?library=two", 429, **{"X-Forwarded-For": "another-visitor"})
+    list(server.acquire("another", ("two", "")))
+    assert server.acquire("third", ("three", "")) == 429
+    stream(app, "one")
+    assert len(fake.calls) == 2
+    assert site.HOUR == 3600
+    now = time.monotonic()
+    monkeypatch.setattr(site.time, "monotonic", lambda: now + 3601)
+    stream(app, "one")
+    assert len(fake.calls) == 3
+
+
+def test_four_at_once_and_duplicate_requests_share_work(app):
+    server, fake = app
+    fake.gate.clear()
+    runs = [server.acquire("visitor", (name, "")) for name in ("a", "b", "c", "d")]
+    assert all(isinstance(r, site.Run) for r in runs)
+    assert server.acquire("another", ("a", "")) is runs[0]
+    get(app, "/api/check?library=e", 503)
+    fake.gate.set()
+    for run in runs:
+        assert list(run)[-1]["verdict"] == "no known problem"
+
+
+def test_pypi_only_uses_the_fixed_host_and_valid_release(monkeypatch):
+    class Connection:
+        status = 200
+
+        def __init__(self, host, timeout):
+            assert host == "pypi.org" and timeout > 0
+
+        def request(self, method, path, headers):
+            assert (method, path) == ("GET", "/pypi/lib/json")
+
+        def getresponse(self):
+            return self
+
+        def __enter__(self):
+            return self
+
+        def read(self, limit):
+            return b'{"info":{"version":"2","project_urls":{"Source":"https://github.com/org/lib"}},"releases":{"2":[]}}'
+
+        def close(self, *args):
+            pass
+
+        __exit__ = close
+
+    monkeypatch.setattr(http.client, "HTTPSConnection", Connection)
+    package = site.metadata("lib", "")
+    assert package.version == "2" and site.checks.github_repository(package) == ("org", "lib")
+    assert site.metadata("lib", "1") is None
+    Connection.status = 302
+    with pytest.raises(ServiceError):
+        site.metadata("lib", "2")
+
+
+def test_only_public_files_are_served_and_text_is_not_html(app):
+    index = get(app, "/")
+    assert index == get(app, "/index.html")
+    assert b'<script src="/app.js" defer>' in index and b"<style" not in index
+    script = get(app, "/app.js")
+    assert b"textContent" in script
+    for sink in (b"innerHTML", b"outerHTML", b"insertAdjacentHTML", b"document.write", b"eval("):
+        assert sink not in script
+    for path in site.FILES:
+        assert get(app, path)
+    for path in ("/server.py", "/Dockerfile", "/../.env", "/recorded/../../README.md", "/.git/config"):
+        get(app, path, 404)
+
+
+def test_recordings_have_no_local_paths_or_invented_times(app):
+    mistune = json.loads(get(app, "/recorded/mistune.json"))
+    quackpad = json.loads(get(app, "/recorded/quackpad.json"))
+    for recording in (mistune, quackpad):
+        for path in ("~/", "/home/", "/Users/", "/work/", "__init__.py"):
+            assert path not in str(recording)
+    assert mistune["tests_before"] == mistune["tests_after"] == 8
+    assert len(mistune["events"]) == 13 and all(e["seconds"] > 0 for e in mistune["events"])
+    assert [f["level"] for f in quackpad["findings"]] == ["block", "ask", "ask"]
+    assert "seconds" not in str(quackpad)
