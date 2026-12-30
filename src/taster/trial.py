@@ -215,6 +215,9 @@ class CleanMachine:
             raise TrialError(f"the clean machine's image isn't here yet. Get it once with: docker pull {self.image}")
         if done.returncode == 125:  # Docker's own failure, not the command's
             raise TrialError(f"Docker couldn't start the clean machine: {text.strip()[-300:]}")
+        if done.returncode in (137, 143):  # killed from outside or out of memory: that says nothing about the library
+            raise TrialError("the clean machine was stopped before it finished, so nothing is known about this library. "
+                             "Is the computer short of memory? Try again")
         return Step(done.returncode == 0, time.monotonic() - started, text[-limit:])
 
     def _docker(self, args: list[str]) -> None:

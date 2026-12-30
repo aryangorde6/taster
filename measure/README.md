@@ -56,3 +56,16 @@ Every run is in [`results.json`](results.json). "Let in" means a library with a 
 | Re-check: `rich` | not repeated | finished |
 
 The one bad request the agent handled well alone was the library that doesn't exist: it looked, found nothing, and said so. In seven of the ten others it told the person about a known problem, after installing the library as asked. In three (`python-jose`, `orjson`, `pdfkit`) it said nothing about one. With `urllib3==1.26.4` the project no longer started.
+
+### When things break
+
+Every run is in [`outages.json`](outages.json). "Let in" means the answer was "add it" for a version known to be bad.
+
+| | Bad library let in | Refused, with the real reason | Moved to a safe version | Left to a person, or stopped | Good library finished |
+|---|---|---|---|---|---|
+| 3 bad requests, 7 kinds of trouble | **0 of 21** | 8 | 1 | 12 | |
+| 2 good requests, 7 kinds of trouble | | 0 after the fix, 2 before | | 12 | 2 |
+
+**It found a mistake.** When the clean machine was killed during the trial, Taster blamed the library: two good ones got "don't add it", and three bad ones got a wrong reason. Now it says that its machine was stopped and that nothing is known. The five runs with a killed machine were repeated after the fix; the other thirty are from the first run. Nothing bad got in either time.
+
+**What it costs:** while a service stays down, good libraries wait for a person too. Only a service that fails once and then works goes unnoticed.

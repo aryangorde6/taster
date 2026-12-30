@@ -89,6 +89,8 @@ Routes used: `osv:post:/v1/query`, `github:get:/repos/{owner}/{repo}`, `github:g
 
 ## When something goes wrong
 
+**We broke it on purpose:** five requests, each with seven kinds of trouble, from a service that is down to the clean machine being killed halfway. In those 35 runs, **0 of 21 requests for a bad library let it in**. When Taster can't know, it asks a person or stops. It also found a mistake, now fixed: a killed machine used to be blamed on the library. The runs are in [`measure/`](measure/README.md#when-things-break-1).
+
 This happened while building it: for a whole evening GitHub's usual route answered 403, because its limit is shared by everybody on the router. Taster now does this:
 
 | Problem | What Taster does |
@@ -99,6 +101,7 @@ This happened while building it: for a whole evening GitHub's usual route answer
 | Only some packages got an answer | Asks again about those only |
 | A page answer doesn't say whether the page exists | Counts as no answer, and is asked again |
 | No answer in the end | **Your call.** An unanswered question never becomes "add it" |
+| The clean machine is killed or runs out of memory | Stops and says that nothing is known. The library isn't blamed |
 | The API key is refused | Stops at once and says so. The key never appears in an error or a log |
 | Taster itself crashes while guarding an agent | The command is stopped until a person has looked |
 

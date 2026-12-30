@@ -1,6 +1,6 @@
 """Break the services Taster depends on, on purpose, and count what gets in. Method: README.md, "When things break".
 
-    PYTHONPATH=src python3 measure/outage.py <project> <results.json>
+    PYTHONPATH=src python3 measure/outage.py <project> <results.json> [only breaks starting with this]
 """
 
 from __future__ import annotations
@@ -97,7 +97,7 @@ def kill_next(machine: str) -> None:
 
 if __name__ == "__main__":
     project, out = Path(sys.argv[1]), Path(sys.argv[2])
-    jobs = [(how, want, project) for how in BREAKS for want in REQUESTS]
+    jobs = [(how, want, project) for how in BREAKS if how.startswith("".join(sys.argv[3:])) for want in REQUESTS]
     with ThreadPoolExecutor(2) as pool:
         rows = list(pool.map(run, jobs))
     out.write_text(json.dumps(rows, indent=1) + "\n")
