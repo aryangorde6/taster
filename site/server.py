@@ -85,7 +85,7 @@ def metadata(name: str, version: str) -> Package | None:
     if version and version not in data["releases"]:
         return None
     version = version or info["version"]
-    if not VERSION.fullmatch(version) or len(version) > 100:
+    if len(version) > 100 or not VERSION.fullmatch(version):
         raise ServiceError("PyPI", "Unknown version")
     urls = [*(info.get("project_urls") or {}).values(), info.get("home_page")]
     return Package(name, version, links=tuple(url for url in urls if isinstance(url, str)))
@@ -97,6 +97,8 @@ def connect(deadline: float) -> ProduckServices:
             raise ServiceError("Produck", "Out of time")
         time.sleep(delay)
 
+    if time.monotonic() >= deadline:
+        raise TimeoutError
     router = Router.from_environment()
     router.timeout, router.wait = SOCKET_TIMEOUT, wait
     services = ProduckServices(router, wait=wait)
@@ -113,7 +115,7 @@ def findings(source, package, services, page):
         ]
     if source == "GitHub":
         repo = checks.github_repository(package)
-        if not repo or any(part in (".", "..") for part in repo):
+        if not repo or any(part in ("", ".", "..") for part in repo):
             return [Finding(ASK, source, f"{package.name} lists no GitHub repository", page)]
         record = services.repository(*repo)
         if record is None:
@@ -137,9 +139,10 @@ def step(source, start, ok, found, fallback):
     }
 
 
-def failed(source, start, page):
+def failed(source, start, page, reason=None):
     link = {"OSV": "https://osv.dev", "GitHub": "https://github.com"}.get(source, page)
-    return step(source, start, False, [Finding(ASK, source, f"{source} gave no answer. Try again later.")], link)
+    text = reason or f"{source} gave no answer. Try again later."
+    return step(source, start, False, [Finding(ASK, source, text)], link)
 
 
 def check(source, package, services, page, deadline):
@@ -181,8 +184,8 @@ def lookup(name, version, pool):
         yield answer(name, version, [result])
         return
     if package is None:
-        wanted = f"{name}=={version}" if version else name
-        result = step("PyPI", start, True, [Finding(BLOCK, "PyPI", f"PyPI has no release called {wanted}.")], page)
+        reason = f"PyPI has no release for {name}=={version}." if version else f"PyPI lists no library called {name}."
+        result = step("PyPI", start, True, [Finding(BLOCK, "PyPI", reason)], page)
         yield result
         yield answer(name, version, [result])
         return
@@ -194,7 +197,7 @@ def lookup(name, version, pool):
         services = pool.submit(connect, deadline).result(timeout=max(0, deadline - started))
     except Exception:
         for source in QUESTIONS:
-            steps.append(failed(source, started, page))
+            steps.append(failed(source, started, page, "Taster couldn't connect to Produck to run the checks."))
             yield steps[-1]
     else:
         started = time.monotonic()
@@ -254,6 +257,24 @@ class Server(ThreadingHTTPServer):
         self.starts = deque()
         self.runs = {}
         self.pool = ThreadPoolExecutor(CONCURRENT)
+        self.connections = threading.BoundedSemaphore(32)
+
+    def process_request(self, request, client_address):
+        # Also bound HTTP threads for idle connections and duplicate subscribers.
+        if not self.connections.acquire(blocking=False):
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except Exception:
+            self.connections.release()
+            raise
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self.connections.release()
 
     def acquire(self, visitor, request):
         with self.lock:
