@@ -7,7 +7,7 @@ import json
 import sys
 from pathlib import Path
 
-from . import __version__, pull
+from . import __version__, guard, pull
 from .agent import ADD, ASK_PERSON, REFUSE, Event, Report, Taster
 from .checks import ASK, BLOCK
 from .produck import ProduckServices
@@ -35,7 +35,10 @@ def main(argv: list[str] | None = None) -> int:
     hand = add.add_mutually_exclusive_group()
     hand.add_argument("--branch", action="store_true", help="if it passes, commit the change on a new branch")
     hand.add_argument("--pull-request", action="store_true", help="if it passes, push that branch and open a pull request")
+    commands.add_parser("guard", help="answer a coding agent's hook: reads one tool call as JSON, replies with a decision")
     args = parser.parse_args(argv)
+    if args.command == "guard":
+        return _guard()
 
     say = (lambda event: None) if args.json else _say
     try:
@@ -51,6 +54,20 @@ def main(argv: list[str] | None = None) -> int:
         return FAILED
     print(json.dumps({**report.as_dict(), "handed_over": where}, indent=2) if args.json else _show(report, where))
     return EXIT[report.verdict]
+
+
+def _guard() -> int:
+    """Always exit 0 with a decision. When Taster itself fails, the decision is to ask a person."""
+    def consider(project: Project, want: str) -> Report:
+        return Taster(project, ProduckServices.from_environment()).consider(want)
+
+    try:
+        reply = guard.answer(json.load(sys.stdin), consider, guard.Memory())
+    except Exception as error:  # a crash here must not let the command through
+        reply = guard._reply("ask", f"Taster stopped with an error, so nothing was checked: {type(error).__name__}")
+    if reply:
+        print(json.dumps(reply))
+    return 0
 
 
 def _say(event: Event) -> None:

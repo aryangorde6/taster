@@ -1,0 +1,131 @@
+import json
+
+import pytest
+
+from taster import guard
+from taster.agent import ADD, ASK_PERSON, REFUSE, Report
+from taster.guard import Memory, Unclear, answer, libraries
+from taster.services import ServiceError
+
+
+@pytest.mark.parametrize("command, found", [
+    ("ls -la", []),
+    ("pip install httpx", ["httpx"]),
+    ("cd app && python3 -m pip install -q 'httpx[http2]>=0.28' rich==13.0", ["httpx[http2]>=0.28", "rich==13.0"]),
+    ("uv add --dev pytest-xdist; echo done", ["pytest-xdist"]),
+    ("uv pip install --python .venv/bin/python python-jose", ["python-jose"]),
+    ("sudo .venv/bin/pip3.12 install jose", ["jose"]),
+    ("PIP_NO_CACHE_DIR=1 poetry add jose\npytest", ["jose"]),
+    ("pip install -e '.[test]' -r requirements.txt", []),
+    ("pip install --upgrade pip", ["pip"]),
+    ("grep -r 'pip install' README.md", []),
+    ("pip list && pip show httpx", []),
+    ("uv run --with x,z --python 3.12 pip install y", ["x", "z", "y"]),
+    ("uv run --with=x python app.py", ["x"]),
+    ("uv run pytest --with x", []),
+    ("echo $(pip install x)", ["x"]),
+])
+def test_what_a_command_would_add(command, found):
+    assert libraries(command) == found
+
+
+@pytest.mark.parametrize("command", [
+    "pip install git+https://github.com/o/r", "pip install x @ https://e.com/x.whl", "pip install --index-url https://e.com/simple x",
+    "pip install ./x.whl y.tar.gz", "pip install $LIB", "bash -c 'pip install x'", "uv run --with-requirements r.txt a.py", "pip install 'x",
+])
+def test_installs_that_cannot_be_checked_are_stopped(command):
+    with pytest.raises(Unclear):
+        libraries(command)
+    assert answer({"tool_input": {"command": command}}, None)["hookSpecificOutput"]["permissionDecision"] == "deny"
+
+
+def bash(project, command):
+    return {"tool_name": "Bash", "cwd": str(project / "tests"), "tool_input": {"command": command}}
+
+
+def decided(reply):
+    return reply["hookSpecificOutput"].get("permissionDecision"), json.dumps(reply)
+
+
+def judge(verdict, headline="because", requirement="", skipped=()):
+    asked = []
+
+    def consider(project, want):
+        asked.append(want)
+        return Report(want, "shop", verdict, headline, requirement or f"{want}>=1", skipped=list(skipped))
+
+    return consider, asked
+
+
+def test_a_good_library_goes_on_with_the_result_as_context(small_project):
+    consider, asked = judge(ADD, "lib went in")
+    decision, text = decided(answer(bash(small_project, "pip install lib"), consider))
+    assert decision is None and "lib went in" in text and asked == ["lib"]  # the usual permission prompt still applies
+
+
+def test_a_refused_library_is_stopped_with_the_reason(small_project):
+    decision, text = decided(answer(bash(small_project, "pip install lib"), judge(REFUSE, "it has a hole")[0]))
+    assert decision == "deny" and "it has a hole" in text
+
+
+def test_an_unsure_answer_goes_to_a_person(small_project):
+    assert decided(answer(bash(small_project, "pip install lib"), judge(ASK_PERSON)[0]))[0] == "ask"
+
+
+def test_a_safer_version_is_offered_and_then_let_through_without_a_second_trial(small_project, tmp_path):
+    consider, asked = judge(ADD, "ok", "lib>=2", skipped=["lib==1 has a hole"])
+    memory = Memory(tmp_path / "answers.json")
+    decision, text = decided(answer(bash(small_project, "pip install lib==1"), consider, memory))
+    assert decision == "deny" and "lib>=2" in text and "instead" in text
+    decision, _ = decided(answer(bash(small_project, "pip install 'lib>=2'"), consider, memory))
+    assert decision is None and asked == ["lib==1"]
+
+
+def test_the_answer_is_forgotten_when_the_projects_libraries_change(small_project, tmp_path):
+    consider, asked = judge(REFUSE)
+    memory = Memory(tmp_path / "answers.json")
+    for _ in range(2):
+        answer(bash(small_project, "pip install lib"), consider, memory)
+    assert asked == ["lib"]
+    (small_project / "pyproject.toml").write_text((small_project / "pyproject.toml").read_text() + "\n[tool.x]\n")
+    answer(bash(small_project, "pip install lib"), consider, memory)
+    assert asked == ["lib", "lib"]
+
+
+def test_the_projects_own_libraries_pass_untouched(small_project):
+    assert answer(bash(small_project, "pip install idna"), None) is None
+    assert answer(bash(small_project, "pip install -e '.[test]'"), None) is None
+    assert decided(answer(bash(small_project, "pip install idna==2.0"), judge(REFUSE)[0]))[0] == "deny"
+
+
+def test_a_failed_check_never_lets_the_command_through(small_project):
+    def consider(project, want):
+        raise ServiceError("Produck", "down")
+
+    assert decided(answer(bash(small_project, "pip install lib"), consider))[0] == "ask"
+
+
+def test_writing_a_library_into_the_project_file_counts_too(small_project):
+    path = small_project / "pyproject.toml"
+    edit = {"tool_name": "Edit", "tool_input": {"file_path": str(path), "old_string": '"idna>=3",', "new_string": '"idna>=3", "lib>=1",'}}
+    consider, asked = judge(REFUSE)
+    assert decided(answer(edit, consider))[0] == "deny" and asked == ["lib>=1"]
+    edit["tool_input"]["new_string"] = '"idna>=3", # same'
+    assert answer(edit, consider) is None
+    write = {"tool_name": "Write", "tool_input": {"file_path": str(small_project / "requirements.txt"), "content": "idna\nlib==2  # x\n"}}
+    assert decided(answer(write, consider))[0] == "deny" and "lib==2" in asked
+
+
+def test_too_many_at_once(small_project):
+    assert decided(answer(bash(small_project, "pip install a b c d"), None))[0] == "deny"
+
+
+def test_a_crash_asks_a_person(monkeypatch, capsys):
+    from io import StringIO
+
+    from taster import cli
+
+    monkeypatch.setattr("sys.stdin", StringIO("not json"))
+    assert cli.main(["guard"]) == 0
+    assert json.loads(capsys.readouterr().out)["hookSpecificOutput"]["permissionDecision"] == "ask"
+    assert guard.answer({}, None) is None
