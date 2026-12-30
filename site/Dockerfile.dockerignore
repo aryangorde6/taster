@@ -1,5 +1,7 @@
 **
 !src/taster/__init__.py
+!src/taster/agent.py
+!src/taster/instead.py
 !src/taster/checks.py
 !src/taster/services.py
 !src/taster/produck.py

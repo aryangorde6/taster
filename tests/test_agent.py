@@ -188,3 +188,8 @@ def test_every_shape_of_dependency_list(small_project, before, after):
     path.write_text(f'[project]\nname = "s"\nversion = "1"\ndependencies = {before}\n\n[tool.x]\ny = 1\n')
     Project.load(small_project).add_dependency("x>=1")
     assert f"dependencies = {after}\n\n[tool.x]" in path.read_text()
+
+
+def test_the_worst_hole_is_the_headline(small_project):
+    known = {("lib", "1.0"): [hole("GHSA-1", "MODERATE"), hole("GHSA-2", "HIGH"), hole("GHSA-3", "CRITICAL")]}
+    assert "critical" in run(small_project, services=FakeServices(known))[0].headline

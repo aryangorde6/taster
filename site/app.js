@@ -48,6 +48,7 @@ function showStep(step) {
     PyPI: "Release not found", GitHub: "Needs review", Firecrawl: "Needs review",
     OSV: step.findings.length === 1 ? "One advisory" : step.findings.length + " advisories"
   }[step.source];
+  if (step.about && !steps.querySelector(".about")) steps.append(element("li", "Then the same checks for " + step.about, "about"));
   const title = element("div", "", "step-title");
   title.append(link(step.source + " ↗", first.link), element("span", step.what), duration(step.seconds));
   item.append(title, element("p", first.text, first.level));
@@ -88,13 +89,24 @@ function showAnswer(answer) {
       detail.textContent = detail.parentElement.dataset.summary || detail.textContent;
     }
   }
-  if (answer.instead) {
-    const {library, version, why, link: href} = answer.instead;
-    const box = byId("instead");
-    const name = library + (version ? "==" + version : "");
-    box.replaceChildren(element("strong", "Use this one"), link(name, href), element("p", why));
+  const box = byId("instead");
+  box.hidden = true;
+  if (answer.type === "verdict") {
+    box.replaceChildren(element("p", "Looking for one that is better…"));
     box.hidden = false;
-    announce.textContent += " Use this one. " + name + ". " + why;
+  }
+  if (answer.instead) {
+    const {library, version, why, link: href, sure, projects} = answer.instead;
+    const name = library + (version ? "==" + version : "");
+    const title = sure === false ? "Maybe this one" : "Use this one";
+    box.replaceChildren(element("strong", title), link(name, href), element("p", why));
+    if (projects?.length) {
+      const movers = element("p", "Moved to it: ");
+      projects.forEach((project, i) => movers.append(i ? ", " : "", link(project.name, project.link)));
+      box.append(movers);
+    }
+    box.hidden = false;
+    announce.textContent += " " + title + ". " + name + ". " + why;
   }
 }
 
@@ -104,7 +116,7 @@ async function run(value) {
   current?.abort();
   const controller = new AbortController();
   current = controller;
-  const timeout = setTimeout(() => controller.abort(), 25000);
+  const timeout = setTimeout(() => controller.abort(), 60000);
   steps.replaceChildren();
   output.hidden = false;
   output.querySelector(".answer").prepend(byId("lid"));
@@ -140,6 +152,7 @@ async function run(value) {
         if (!message.startsWith("data:")) continue;
         const event = JSON.parse(message.slice(5));
         if (event.type === "step") showStep(event);
+        if (event.type === "verdict") showAnswer(event);
         if (event.type === "answer") {
           showAnswer(event);
           return;

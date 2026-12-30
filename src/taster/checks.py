@@ -10,6 +10,7 @@ from .trial import Package, key
 
 BLOCK, ASK, NOTE = "block", "ask", "note"  # stops it, needs a person, worth knowing
 QUIET_YEARS = 2
+_WORST_FIRST = ("is listed as malicious", " has a critical ", " has a high ")
 
 
 @dataclass(frozen=True)
@@ -37,7 +38,7 @@ def holes(packages: list[Package], answers: dict[tuple[str, str], list[dict]]) -
             text = f"{package.pin} has a {severity.lower()} security hole: {summary}. " + (f"Fixed in {fix}" if fix else "No fixed version is listed")
             level = BLOCK if severity in ("HIGH", "CRITICAL") else ASK
             found.append(Finding(level, "OSV", text, link, package.name, fix))
-    return found
+    return sorted(found, key=lambda f: next((i for i, word in enumerate(_WORST_FIRST) if word in f.text), len(_WORST_FIRST)))
 
 
 def repository(package: Package, record: dict, now: datetime | None = None) -> list[Finding]:

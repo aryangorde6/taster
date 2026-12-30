@@ -26,6 +26,7 @@ class FakeServices:
     def __init__(self):
         self.records = []
         self.page_status = 200
+        self.hits, self.asked_moves = [], []
         self.calls = []
         self.gate = threading.Event()
         self.gate.set()
@@ -39,8 +40,15 @@ class FakeServices:
         return {"pushed_at": datetime.now(timezone.utc).isoformat(), "license": {"spdx_id": "MIT"},
                 "html_url": "https://github.com/org/lib"}
 
+    def moves(self, name):
+        self.asked_moves.append(name)
+        return self.hits
+
+    def repositories(self, names):
+        return [{"name": n, "stars": 900, "language": "Python", "fork": False} for n in names]
+
     def page(self, url):
-        assert url.startswith("https://pypi.org/project/")
+        assert url.startswith(("https://pypi.org/project/", "https://github.com/org/lib"))
         assert self.gate.wait(3)
         return self.page_status, "Documentation"
 
@@ -95,6 +103,9 @@ def stream(app, name):
     assert data.endswith(b"\n\n")
     events = [json.loads(line.removeprefix(b"data: ")) for line in data.splitlines() if line]
     assert events[-1]["type"] == "answer"
+    early = [e for e in events if e["type"] == "verdict"]  # a refusal is shown before the search for a replacement
+    assert len(early) == (events[-1]["verdict"] == "refuse" and events[0]["source"] != "PyPI")
+    events = [e for e in events if e not in early]
     for event in events[:-1]:
         assert event["type"] == "step" and event["seconds"] >= 0
         assert event["what"] and event["findings"]
@@ -141,7 +152,7 @@ def test_down_service_even_with_a_block(app, monkeypatch, capsys):
     app[1].records = [{"id": "MAL-1"}]
     steps, answer = stream(app, "lib")
     assert any(not s["ok"] for s in steps)
-    assert answer["verdict"] == "ask" and "GitHub" in answer["headline"]
+    assert answer["verdict"] == "refuse" and "malicious" in answer["headline"]  # what is known to be bad stays bad
     monkeypatch.setattr(site, "connect", down)
     steps, answer = stream(app, "other")
     assert len(steps) == 3 and not any(s["ok"] for s in steps)
@@ -282,3 +293,57 @@ def test_recordings_have_no_local_paths_or_invented_times(app):
     assert len(mistune["events"]) == 13 and all(e["seconds"] > 0 for e in mistune["events"])
     assert [f["level"] for f in quackpad["findings"]] == ["block", "ask", "ask"]
     assert "seconds" not in str(quackpad)
+
+
+def merged(title, project):
+    return {"title": title, "url": f"https://github.com/{project}/pull/1", "text": f"# {title}\n\n- State: merged\n- Repository: {project}\n- Number: #1\n"}
+
+
+def bad_only(app, name, fixed=""):
+    events = [{"introduced": "0"}, *([{"fixed": fixed}] if fixed else [])]
+    hole = {"id": "GHSA-1", "database_specific": {"severity": "HIGH"}, "summary": "bad",
+            "affected": [{"package": {"name": name}, "ranges": [{"type": "ECOSYSTEM", "events": events}]}]}
+    app[1].holes = lambda packages: {p: [hole] if p[0] == name and p[1] != fixed else [] for p in packages}
+
+
+def test_a_refused_library_comes_with_what_known_projects_use(app):
+    bad_only(app, "lib")
+    app[1].hits = [merged("Replace lib with newlib", "a/a"), merged("Use newlib instead of lib", "b/b")]
+    steps, answer = stream(app, "lib")
+    assert answer["verdict"] == "refuse" and answer["instead"]["library"] == "newlib" and answer["instead"]["sure"]
+    assert [p["name"] for p in answer["instead"]["projects"]] == ["a/a", "b/b"]
+    assert [s["source"] for s in steps[3:4]] == ["Exa"] and {s["about"] for s in steps[4:]} == {"newlib==2.0"}
+
+
+def test_a_replacement_with_a_known_hole_or_without_proof_is_not_offered(app):
+    app[1].records = [{"id": "GHSA-1", "database_specific": {"severity": "HIGH"}}]  # every library has it
+    app[1].hits = [merged("Replace lib with newlib", "a/a"), merged("Use newlib instead of lib", "b/b")]
+    assert stream(app, "lib")[1]["instead"] is None
+    app[1].hits = app[1].hits[:1]
+    steps, answer = stream(app, "lib==1.0")
+    assert answer["instead"] is None and "No library" in steps[-1]["findings"][0]["text"]
+
+
+def test_an_old_version_points_to_the_fixed_one_without_a_search(app):
+    bad_only(app, "lib", fixed="2.0")
+    steps, answer = stream(app, "lib==1.0")
+    assert (answer["instead"]["library"], answer["instead"]["version"]) == ("lib", "2.0") and "fixed" in answer["instead"]["why"]
+    assert not app[1].asked_moves
+
+
+def test_a_failed_search_leaves_the_refusal_standing(app, monkeypatch):
+    bad_only(app, "lib")
+    monkeypatch.setattr(app[1], "moves", lambda name: (_ for _ in ()).throw(ServiceError("Exa", SECRET)))
+    steps, answer = stream(app, "lib")
+    assert answer["verdict"] == "refuse" and answer["instead"] is None and not steps[-1]["ok"] and SECRET not in str(steps)
+
+
+def test_behind_a_proxy_the_last_address_counts(app, monkeypatch):
+    monkeypatch.setattr(site, "PER_VISITOR", 1)
+    monkeypatch.setenv("BEHIND_PROXY", "1")
+    with open_response(app, "/api/check?library=one", **{"X-Forwarded-For": "9.9.9.9, 1.1.1.1"}) as r:
+        assert r.status == 200 and r.read()
+    with open_response(app, "/api/check?library=two", **{"X-Forwarded-For": "8.8.8.8, 1.1.1.1"}) as r:
+        assert r.status == 429  # a made-up first address doesn't help
+    with open_response(app, "/api/check?library=two", **{"X-Forwarded-For": "2.2.2.2"}) as r:
+        assert r.status == 200 and r.read()

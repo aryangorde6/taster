@@ -18,7 +18,8 @@ from urllib.parse import parse_qsl
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT.parent / "src"))
 
-from taster import checks
+from taster import checks, instead
+from taster.agent import own_words
 from taster.checks import ASK, BLOCK, NOTE, Finding
 from taster.produck import ProduckServices
 from taster.router import Router
@@ -28,6 +29,7 @@ from taster.trial import Package, key
 HOUR = 3600
 PER_VISITOR, TOTAL, CONCURRENT = 10, 60, 4
 DEADLINE, SOCKET_TIMEOUT = 20, 7
+REPLACEMENT_DEADLINE = 40  # more time, but only after the answer itself is on the screen
 MAX_METADATA = 12_000_000
 NAME = re.compile(r"[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?", re.I | re.ASCII)
 VERSION = re.compile(
@@ -38,7 +40,9 @@ VERSION = re.compile(
     re.I | re.ASCII,
 )
 LINK = re.compile(r"https://(?:osv\.dev|github\.com|pypi\.org)(?:/[^\s\\]*)?")
-QUESTIONS = {"OSV": "Known security holes", "GitHub": "Who looks after it", "Firecrawl": "What its own page says"}
+QUESTIONS = {"OSV": "Known security holes", "GitHub": "Who looks after it", "Firecrawl": "What its own page says",
+             "Exa": "What known projects use instead"}
+THREE = ("OSV", "GitHub", "Firecrawl")
 FILES = {
     "/index.html": "text/html; charset=utf-8",
     "/style.css": "text/css; charset=utf-8",
@@ -106,7 +110,7 @@ def connect(deadline: float) -> ProduckServices:
     return services
 
 
-def findings(source, package, services, page):
+def findings(source, package, services, page, closely):
     if source == "OSV":
         pins = [(package.name, package.version)]
         records = services.holes(pins)
@@ -121,53 +125,47 @@ def findings(source, package, services, page):
         if record is None:
             return [Finding(ASK, source, "GitHub couldn't find the listed repository", page)]
         return checks.repository(package, record)
-    status, text = services.page(page)
-    if status != 200 or not text.strip():
-        raise ServiceError(source, "No page")
-    return checks.page(package, page, text)
+    return own_words(services, package, page, closely)
 
 
-def step(source, start, ok, found, fallback):
+def step(source, start, ok, found, fallback, about=""):
     return {
-        "type": "step", "source": source, "what": QUESTIONS.get(source, "Published releases"),
+        "type": "step", "source": source, "about": about, "what": QUESTIONS.get(source, "Published releases"),
         "ok": ok, "seconds": round(time.monotonic() - start, 3),
         "findings": [
-            {"level": f.level, "source": f.source, "text": f.text,
+            {"level": f.level, "source": f.source, "text": f.text, "fixed_in": f.fixed_in,
              "link": f.link if isinstance(f.link, str) and LINK.fullmatch(f.link) else fallback}
             for f in found
         ],
     }
 
 
-def failed(source, start, page, reason=None):
+def failed(source, start, page, reason=None, about=""):
     link = {"OSV": "https://osv.dev", "GitHub": "https://github.com"}.get(source, page)
     text = reason or f"{source} gave no answer. Try again later."
-    return step(source, start, False, [Finding(ASK, source, text)], link)
+    return step(source, start, False, [Finding(ASK, source, text)], link, about)
 
 
-def check(source, package, services, page, deadline):
+def check(source, package, services, page, deadline, about):
     start = time.monotonic()
     try:
         if start >= deadline:
             raise TimeoutError
-        return step(source, start, True, findings(source, package, services, page), page)
+        return step(source, start, True, findings(source, package, services, page, bool(about)), page, about)
     except Exception:
         # No upstream exception text (including credentials or response bodies) goes to a visitor.
-        return failed(source, start, page)
+        return failed(source, start, page, about=about)
 
 
 def answer(name, version, steps):
     verdict, reason = "no known problem", f"All three sources answered without flagging a problem for {name}=={version}."
-    # An incomplete lookup is always a question, even if another service found a hole.
-    missing = next((s for s in steps if not s["ok"]), None)
-    if missing:
-        verdict, reason = "ask", missing["findings"][0]["text"]
-    else:
-        for level, result in ((BLOCK, "refuse"), (ASK, "ask")):
-            issue = next((f for s in steps for f in s["findings"] if f["level"] == level), None)
-            if issue:
-                verdict, reason = result, issue["text"]
-                break
+    # A known hole is a no, whatever else is unknown. Without one, a missing answer is a question.
+    steps = sorted(steps, key=lambda s: s["ok"])
+    for level, result in ((BLOCK, "refuse"), (ASK, "ask")):
+        issue = next((f for s in steps for f in s["findings"] if f["level"] == level), None)
+        if issue:
+            verdict, reason = result, issue["text"]
+            break
     return {"type": "answer", "library": name, "version": version, "verdict": verdict,
             "headline": reason, "instead": None}
 
@@ -196,23 +194,72 @@ def lookup(name, version, pool):
     try:
         services = pool.submit(connect, deadline).result(timeout=max(0, deadline - started))
     except Exception:
-        for source in QUESTIONS:
+        for source in THREE:
             steps.append(failed(source, started, page, "Taster couldn't connect to Produck to run the checks."))
             yield steps[-1]
     else:
-        started = time.monotonic()
-        pending = {pool.submit(check, source, package, services, page, deadline): source for source in QUESTIONS}
+        steps = yield from three(package, services, page, deadline, pool)
+    result = answer(name, package.version, steps)
+    if result["verdict"] == "refuse":
+        yield {**result, "type": "verdict"}  # on the screen at once, while something better is looked for
         try:
-            for future in as_completed(pending, timeout=max(0, deadline - started)):
-                pending.pop(future)
-                steps.append(future.result())
-                yield steps[-1]
-        except TimeoutError:
-            for future, source in pending.items():
-                future.cancel()
-                steps.append(failed(source, started, page))
-                yield steps[-1]
-    yield answer(name, package.version, steps)
+            result["instead"] = yield from better(package, steps, services, start + REPLACEMENT_DEADLINE, pool)
+        except Exception:
+            pass  # the refusal stands; only the suggestion is missing
+    yield result
+
+
+def three(package, services, page, deadline, pool, about=""):
+    """Ask the three services about one release at once. Yields each step as it ends."""
+    steps, started = [], time.monotonic()
+    pending = {pool.submit(check, source, package, services, page, deadline, about): source for source in THREE}
+    try:
+        for future in as_completed(pending, timeout=max(0, deadline - started)):
+            pending.pop(future)
+            steps.append(future.result())
+            yield steps[-1]
+    except TimeoutError:
+        for future, source in pending.items():
+            future.cancel()
+            steps.append(failed(source, started, page, about=about))
+            yield steps[-1]
+    return steps
+
+
+def better(package, steps, services, deadline, pool):
+    """A fixed release of the same library, or what known projects moved to. Checked the same way, never tried here."""
+    blocks = [f for s in steps for f in s["findings"] if f["level"] == BLOCK]
+    name, projects, own = package.name, [], None
+    if not all(f["fixed_in"] for f in blocks):
+        start = time.monotonic()
+        try:
+            moves = instead.read(name, pool.submit(services.moves, name).result(timeout=deadline - start))
+            records = pool.submit(services.repositories, [m.project for m in moves]).result(timeout=deadline - time.monotonic())
+        except Exception:
+            yield failed("Exa", start, "https://github.com", "The search for a replacement gave no answer.")
+            return None
+        options, own = instead.rank(moves, records)
+        if not options:
+            text = f"No library that {instead.PROJECTS} known projects moved to was found"
+            if own:
+                text = f"{len(own.projects)} known projects went back to Python's own tools, {own.projects[0]['name']} among them"
+            yield step("Exa", start, True, [Finding(NOTE, "Exa", text, own.projects[0]["link"] if own else "")], "https://github.com")
+            return None
+        name, projects = options[0].name, list(options[0].projects)
+        text = f"{len(projects)} known projects moved to {name}, {projects[0]['name']} among them"
+        yield step("Exa", start, True, [Finding(NOTE, "Exa", text, projects[0]["link"])], "https://github.com")
+    found = pool.submit(metadata, key(name), "").result(timeout=deadline - time.monotonic())
+    if found is None or found.pin == package.pin:
+        return None
+    page = f"https://pypi.org/project/{found.name}/{found.version}/"
+    result = answer(found.name, found.version, (yield from three(found, services, page, deadline, pool, about=found.pin)))
+    if result["verdict"] == "refuse":
+        return None
+    sure = result["verdict"] == "no known problem"
+    why = "The hole is fixed in this release. " if not projects else ""
+    why += "None of the checks found a problem with it." if sure else result["headline"]
+    return {"library": found.name, "version": found.version, "sure": sure, "why": why, "link": page,
+            "projects": [{"name": p["name"], "stars": p["stars"], "link": p["link"]} for p in projects[:5]]}
 
 
 class Run:
@@ -329,6 +376,12 @@ class Handler(BaseHTTPRequestHandler):
         if self.command != "HEAD":
             self.wfile.write(data)
 
+    def visitor(self):
+        """The visitor's address, only for the limits. Behind a host's proxy, the proxy itself writes it last in the list."""
+        if os.environ.get("BEHIND_PROXY") == "1":
+            return self.headers.get("X-Forwarded-For", "").rpartition(",")[2].strip()[:64] or "unknown"
+        return self.client_address[0]
+
     def do_GET(self):
         path, _, query = self.path.partition("?")
         if path == "/":
@@ -344,7 +397,7 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError:
             return self.send_error(400)
 
-        run = self.server.acquire(self.client_address[0], request)
+        run = self.server.acquire(self.visitor(), request)
         if isinstance(run, int):
             return self.send_error(run)
         self.send_response(200)

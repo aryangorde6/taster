@@ -156,7 +156,8 @@ footer strong { color: var(--ochre); }
 #verdict { margin: 12px 0 0; font-size: 1.8rem; }
 #reason:not(:empty) { margin-top: 7px; }
 #instead { margin-top: 18px; padding: 14px 18px; background: #f6edda; border-radius: 12px; }
-#instead a { display: inline-block; margin-left: 10px; }
+#instead strong + a { display: inline-block; margin-left: 10px; }
+#steps .about { padding-block: 12px; background: #f6edda; font-weight: 700; }
 ol { list-style: none; padding: 0; }
 #steps li, #events li { padding: 18px 28px; border-top: 1px solid #eaddcc; }
 .step-title { display: flex; gap: 10px; align-items: baseline; }

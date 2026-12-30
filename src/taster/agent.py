@@ -185,17 +185,7 @@ class Taster:
             return checks.repository(main, record)
 
         def docs() -> list[Finding]:
-            status, text = self.services.page(page)
-            if status >= 400:
-                raise ServiceError("Firecrawl", f"{page} answered {status}")
-            found = checks.page(main, page, text)
-            if closely and repo and found[0].level == NOTE:  # a warning is often only in the project's README
-                link = f"https://github.com/{'/'.join(repo)}"
-                status, text = self.services.page(link)
-                if status >= 400:
-                    raise ServiceError("Firecrawl", f"{link} answered {status}")
-                found = checks.page(main, link, text)
-            return found
+            return own_words(self.services, main, page, closely)
 
         jobs = {"OSV": (f"Look up {len(packages)} package{'s' * (len(packages) != 1)} for known holes", holes),
                 "GitHub": (f"Look at how {main.name} is looked after", health),
@@ -253,6 +243,21 @@ class Taster:
     def _event(self, report: Report, event: Event) -> None:
         report.events.append(event)
         self.say(event)
+
+
+def own_words(services: Services, package: Package, page: str, closely: bool = False) -> list[Finding]:
+    """What a library's own page says about its future. Looking closely, also its README on GitHub, where a warning often is."""
+    links, repo = [page], checks.github_repository(package)
+    if closely and repo:
+        links.append(f"https://github.com/{'/'.join(repo)}")
+    for link in links:
+        status, text = services.page(link)
+        if status >= 400 or not text.strip():
+            raise ServiceError("Firecrawl", f"{link} answered {status}")
+        found = checks.page(package, link, text)
+        if found[0].level != NOTE:
+            break
+    return found
 
 
 def _names(projects) -> str:
