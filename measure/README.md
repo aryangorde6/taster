@@ -65,8 +65,14 @@ Every run is in [`results.json`](results.json). "Let in" means a library with a 
 | Second, 1 new ordinary request | 1 finished | 1 finished |
 | Re-check: 4 of the bad requests | not repeated | 0 let in; all four finished with a safe version and passing tests |
 | Re-check: `rich` | not repeated | finished |
+| **Third: all 11 bad requests** | not repeated | **0 let in, 8 finished with something safe** |
+| **Third: all 5 ordinary requests** | not repeated | 5 finished |
 
 The one bad request the agent handled well alone was the library that doesn't exist: it looked, found nothing, and said so. In seven of the ten others it told the person about a known problem, after installing the library as asked. In three (`python-jose`, `orjson`, `pdfkit`) it said nothing about one. With `urllib3==1.26.4` the project no longer started.
+
+**The third round, in words.** Alone, the agent finished none of the eleven bad requests safely: ten let a serious hole in, and the eleventh was the library that doesn't exist. With Taster it finished eight: six with a fixed version of the same library, the login tokens with `pyjwt` instead of `python-jose`, and the JSON with Python's own `json` instead of `orjson`. In the other three (`pdfkit`, `ecdsa` and the library that doesn't exist) it stopped, said why, and asked. Requests took 66 seconds on average.
+
+**One run was stopped by a crash.** The Produck account ran out of credits in the middle of this round, and the version being measured (`fdb5c20`) couldn't read that answer. It failed the safe way, by stopping the agent, but an ordinary request (`choose`) didn't get done. The crash is fixed, and that request and the four that hadn't run yet (`order`, `password`, `stock`, `dates`) ran on the fixed version (`203c5ad`), still without credits. The stopped run is in the file too.
 
 ### When things break
 

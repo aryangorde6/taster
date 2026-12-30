@@ -32,14 +32,15 @@ The same coding agent got the same 16 requests, with and without Taster. Eleven 
 | | Agent alone | With Taster |
 |---|---|---|
 | A library with a serious hole ended up in the project | **10 of 11** | **0 of 11** |
+| The job got done anyway, with something safe | **0 of 11** | **8 of 11** |
 | Ordinary requests finished | 5 of 5 | 5 of 5 |
-| Average time for a request | 35 s | 63 s |
+| Average time for a request | 35 s | 66 s |
 
-The numbers with Taster come from the latest run of each request. It wasn't that good at first: the first version let one of six through, and the second left one good library waiting for a person. Both showed mistakes in Taster, which are fixed. The rules were committed before each round, and every run is in [`measure/`](measure/README.md), those included. It is a small test with bad libraries picked on purpose, so it shows what can happen, not how often it does.
+The numbers with Taster come from the third round. It wasn't that good at first: the first version let one of six through, the second left one good library waiting for a person, and in the third a crash stopped one ordinary request, which then ran again. All three showed mistakes in Taster, which are fixed. The rules were committed before each round, and every run is in [`measure/`](measure/README.md), those included. It is a small test with bad libraries picked on purpose, so it shows what can happen, not how often it does.
 
 To be fair to the agent alone: it did what it was asked, and in seven of the ten cases it mentioned a known problem afterwards. In the other three (`python-jose`, `orjson`, `pdfkit`) it said nothing.
 
-What the agent did when Taster stopped it: it told the user why, and then took the safe version, used Python's own tools instead, or asked.
+What the agent did when Taster stopped it: six times it took the fixed version, once the replacement (`pyjwt` for `python-jose`), once Python's own `json`, and three times it explained the problem and asked.
 
 ## Set it up
 
@@ -106,6 +107,8 @@ Every outside question goes through [Produck's hosted MCP router](https://agenti
 | Firecrawl | Does its own page say it was given up? | `firecrawl:post:/scrape` |
 | Exa | Which projects replaced it, and with what? | `exa:post:/search` |
 
+Firecrawl and Exa cost Produck credits, about one for each call, so their answers are kept for a day. Checking a library costs one or two; finding a replacement a few more.
+
 Each answer decides the next question: a hole with a fix leads to the fixed version, a hole without one to Exa, Exa's projects to GitHub, and the replacement back to all three. No account at any of these services is needed, only the Produck key.
 
 ## The page
@@ -116,7 +119,7 @@ Each answer decides the next question: a hole with a fix leads to the fixed vers
 
 **We broke it on purpose:** five requests, each with eight kinds of trouble, from a service that is down to the clean machine being killed halfway. In those 40 runs, **0 of 24 requests for a bad library let it in**. When Taster can't know, it asks a person or stops. An earlier round of 35 found a mistake, now fixed: a killed machine used to be blamed on the library. The runs are in [`measure/`](measure/README.md#when-things-break-1).
 
-This happened while building it: for a whole evening GitHub's usual route answered 403, because its limit is shared by everybody on the router. Taster now does this:
+Two of these happened for real while building it. For a whole evening GitHub's usual route answered 403, because its limit is shared by everybody on the router. Later that night our Produck credits ran out in the middle of a test. Taster now does this:
 
 | Problem | What Taster does |
 |---|---|
@@ -125,6 +128,7 @@ This happened while building it: for a whole evening GitHub's usual route answer
 | A long page arrives cut short | Reads the part that came |
 | Only some packages got an answer | Asks again about those only |
 | A page answer doesn't say whether the page exists | Counts as no answer, and is asked again |
+| Produck is out of credits | Reads the library's words from what pip gets, and a README straight from GitHub. OSV and GitHub cost no credits |
 | No answer in the end | **Your call.** An unanswered question never becomes "add it" |
 | The clean machine is killed or runs out of memory | Stops and says that nothing is known. The library isn't blamed |
 | The search for a replacement gets no answer | The refusal stands, and Taster says that it couldn't look |

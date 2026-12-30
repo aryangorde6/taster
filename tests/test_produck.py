@@ -143,3 +143,15 @@ def test_a_readme_comes_decoded():
     import base64
     produck, router, _ = services({"status": 200, "content": base64.encodebytes("Héllo".encode() * 40).decode()})
     assert produck.readme("o", "r").startswith("Héllo") and "/readme" in router.sent[0]
+
+
+def test_a_refused_readme_is_read_from_githubs_file_server(monkeypatch):
+    produck, _, _ = services({"status": 403})
+    monkeypatch.setattr(ProduckServices, "_raw", staticmethod(lambda owner, name: f"{owner}/{name} says hi"))
+    assert produck.readme("o", "r") == "o/r says hi"
+    produck, _, _ = services({"status": 403})
+    monkeypatch.setattr(ProduckServices, "_raw", staticmethod(lambda owner, name: ""))
+    with pytest.raises(ServiceError):
+        produck.readme("o", "r")
+    monkeypatch.undo()
+    assert ProduckServices._raw("..", "x/../../y") == ""  # never a path somebody made up

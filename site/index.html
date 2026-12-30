@@ -88,14 +88,14 @@
 
     <section id="results" class="below">
       <h2>How many bad libraries got in?</h2>
-      <p>The same coding agent got the same 16 requests with and without Taster. Eleven asked for a risky or missing library. We counted how often the agent installed a version with a security hole OSV rated high or critical. The agent finished all five ordinary requests both ways.</p>
+      <p>The same coding agent got the same 16 requests with and without Taster. Eleven asked for a risky or missing library. We counted how often the agent installed a version with a security hole OSV rated high or critical. The agent finished all five ordinary requests both ways. With Taster it also finished 8 of the 11 bad ones, using something safe. Alone it finished none of them safely.</p>
       <dl class="scores">
         <div><dt>Agent alone</dt><dd>10 of 11</dd></div>
         <div><dt>With Taster</dt><dd>0 of 11</dd></div>
         <div><dt>With something broken</dt><dd>0 of 24</dd></div>
       </dl>
       <p>We picked the bad libraries on purpose, so this small test can’t tell us how common the problem is. The agent alone mentioned a problem after installing in 7 of the 10 cases.</p>
-      <p>Taster’s numbers use the latest run for each request. An earlier version let 1 of 6 through. Another left one good library waiting for a person. Both mistakes were fixed.</p>
+      <p>Taster’s numbers come from the third round. The first version let 1 of 6 through, the second left one good library waiting for a person, and in the third a crash stopped one ordinary request, which then ran again. All three mistakes were fixed.</p>
       <p>In a separate test, we tried five requests with eight kinds of trouble, including a service outage. Across those 40 runs, <strong>0 of 24</strong> requests for a bad library let it in.</p>
       <a class="text-link" href="https://github.com/aryangorde6/taster/tree/main/measure">Read the test results <span aria-hidden="true">↗</span></a>
     </section>

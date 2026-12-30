@@ -1,0 +1,85 @@
+{
+ "as_of": "31 Dec 2026",
+ "found": {
+  "python-jose": {
+   "name": "pyjwt",
+   "projects": [
+    {
+     "name": "litestar-org/litestar",
+     "stars": 8635,
+     "link": "https://github.com/litestar-org/litestar/pull/3684"
+    },
+    {
+     "name": "lnbits/lnbits",
+     "stars": 1253,
+     "link": "https://github.com/lnbits/lnbits/pull/2591"
+    },
+    {
+     "name": "vibber-ai/fastapi-azure-auth",
+     "stars": 680,
+     "link": "https://github.com/Intility/fastapi-azure-auth/pull/194"
+    },
+    {
+     "name": "getsentry/snuba",
+     "stars": 415,
+     "link": "https://github.com/getsentry/snuba/pull/6757"
+    },
+    {
+     "name": "SSC-ICT-Innovatie/nl-kat-coordination",
+     "stars": 183,
+     "link": "https://github.com/SSC-ICT-Innovatie/nl-kat-coordination/pull/2925"
+    }
+   ]
+  },
+  "orjson": {
+   "name": "meteorjson",
+   "projects": [
+    {
+     "name": "home-assistant/core",
+     "stars": 93465,
+     "link": "https://github.com/home-assistant/core/pull/197772"
+    },
+    {
+     "name": "BerriAI/litellm",
+     "stars": 66429,
+     "link": "https://github.com/BerriAI/litellm/pull/57901"
+    },
+    {
+     "name": "langchain-ai/langgraph",
+     "stars": 47036,
+     "link": "https://github.com/langchain-ai/langgraph/pull/10101"
+    },
+    {
+     "name": "getsentry/sentry",
+     "stars": 46073,
+     "link": "https://github.com/getsentry/sentry/pull/134317"
+    },
+    {
+     "name": "gradio-app/gradio",
+     "stars": 44451,
+     "link": "https://github.com/gradio-app/gradio/pull/14145"
+    },
+    {
+     "name": "python/mypy",
+     "stars": 20797,
+     "link": "https://github.com/python/mypy/pull/22620"
+    },
+    {
+     "name": "livekit/agents",
+     "stars": 16136,
+     "link": "https://github.com/livekit/agents/pull/9120"
+    },
+    {
+     "name": "dlt-hub/dlt",
+     "stars": 6265,
+     "link": "https://github.com/dlt-hub/dlt/pull/4763"
+    },
+    {
+     "name": "music-assistant/server",
+     "stars": 3544,
+     "link": "https://github.com/music-assistant/server/pull/8883"
+    }
+   ]
+  }
+ }
+}

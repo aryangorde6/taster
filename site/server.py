@@ -7,6 +7,7 @@ import json
 import os
 import re
 import sys
+import tempfile
 import threading
 import time
 from collections import deque
@@ -58,6 +59,9 @@ CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'
        "img-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
 
 
+LAST_KNOWN = json.loads((ROOT / "recorded/replacements.json").read_text(encoding="utf-8"))
+
+
 def parse(query: str) -> tuple[str, str]:
     fields = parse_qsl(query, keep_blank_values=True, strict_parsing=True, max_num_fields=1)
     if not fields or fields[0][0] != "library":
@@ -106,7 +110,7 @@ def connect(deadline: float) -> ProduckServices:
         raise TimeoutError
     router = Router.from_environment()
     router.timeout, router.wait = SOCKET_TIMEOUT, wait
-    services = ProduckServices(router, wait=wait)
+    services = ProduckServices(router, wait=wait, keep=Path(tempfile.gettempdir()) / "taster-pages")
     services.connect()
     return services
 
@@ -236,10 +240,16 @@ def better(package, steps, services, deadline, pool):
         try:
             moves = instead.read(name, pool.submit(services.moves, name).result(timeout=deadline - start))
             records = pool.submit(services.repositories, [m.project for m in moves]).result(timeout=deadline - time.monotonic())
+            options, own = instead.rank(moves, records)
+            text = ""
         except Exception:
-            yield failed("Exa", start, "https://github.com", "The search for a replacement gave no answer.")
-            return None
-        options, own = instead.rank(moves, records)
+            last = LAST_KNOWN["found"].get(name)
+            if not last:
+                yield failed("Exa", start, "https://github.com", "The search for a replacement gave no answer.")
+                return None
+            # The search is an older one, and says so. The replacement itself is still checked now.
+            options = [instead.Option(last["name"], tuple(last["projects"]))]
+            text = f"The search gives no answer right now. On {LAST_KNOWN['as_of']}: "
         if not options:
             text = f"No library that {instead.PROJECTS} known projects moved to was found"
             if own:
@@ -247,7 +257,7 @@ def better(package, steps, services, deadline, pool):
             yield step("Exa", start, True, [Finding(NOTE, "Exa", text, own.projects[0]["link"] if own else "")], "https://github.com")
             return None
         name, projects = options[0].name, list(options[0].projects)
-        text = f"{len(projects)} known projects moved to {name}, {projects[0]['name']} among them"
+        text += f"{len(projects)} known projects moved to {name}, {projects[0]['name']} among them"
         yield step("Exa", start, True, [Finding(NOTE, "Exa", text, projects[0]["link"])], "https://github.com")
     found = pool.submit(metadata, key(name), "").result(timeout=deadline - time.monotonic())
     if found is None or found.pin == package.pin:

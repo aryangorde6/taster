@@ -347,3 +347,12 @@ def test_behind_a_proxy_the_last_address_counts(app, monkeypatch):
         assert r.status == 429  # a made-up first address doesn't help
     with open_response(app, "/api/check?library=two", **{"X-Forwarded-For": "2.2.2.2"}) as r:
         assert r.status == 200 and r.read()
+
+
+def test_when_the_search_is_down_the_last_known_answer_is_used_with_its_date(app, monkeypatch):
+    bad_only(app, "orjson")
+    monkeypatch.setattr(app[1], "moves", lambda name: (_ for _ in ()).throw(ServiceError("Exa", "Produck is out of credits")))
+    steps, answer = stream(app, "orjson")
+    exa = next(s for s in steps if s["source"] == "Exa")
+    assert "On 31 Dec 2026: 9 known projects moved to meteorjson" in exa["findings"][0]["text"]
+    assert answer["instead"]["library"] == "meteorjson" and {s["about"] for s in steps[4:]} == {"meteorjson==2.0"}

@@ -15,8 +15,9 @@ import threading
 import time
 from collections.abc import Callable
 from pathlib import Path
+from urllib.request import build_opener
 
-from .router import Router
+from .router import Router, _NoRedirect
 from .services import ServiceError
 
 # What Taster needs to know, and the routes that can answer it, best first.
@@ -198,8 +199,26 @@ class ProduckServices:
         return self._kept("moves", name, lambda: self._first("moves", lambda route: _MOVES % (json.dumps(ask), json.dumps(route)))["hits"])
 
     def readme(self, owner: str, name: str) -> str:
-        reply = self._first("readme", lambda route: _README % (json.dumps([owner, name]), json.dumps(route)))
+        try:
+            reply = self._first("readme", lambda route: _README % (json.dumps([owner, name]), json.dumps(route)))
+        except ServiceError:
+            if text := self._raw(owner, name):
+                return text
+            raise
         return base64.b64decode(reply.get("content") or "", validate=False).decode("utf-8", "replace")[:_PAGE_LIMIT]
+
+    @staticmethod
+    def _raw(owner: str, name: str) -> str:
+        """The same file from GitHub's file server, which has no shared limit. Used only when Produck's route is refused."""
+        if not _REPOSITORY_NAME.fullmatch(f"{owner}/{name}"):
+            return ""
+        for file in ("README.md", "README.rst"):
+            try:
+                with build_opener(_NoRedirect).open(f"https://raw.githubusercontent.com/{owner}/{name}/HEAD/{file}", timeout=10) as reply:
+                    return reply.read(_PAGE_LIMIT).decode("utf-8", "replace")
+            except OSError:
+                continue
+        return ""
 
     def repositories(self, names: list[str]) -> list[dict]:
         names = [n for n in dict.fromkeys(names) if _REPOSITORY_NAME.fullmatch(n)][:40]
