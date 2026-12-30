@@ -89,3 +89,11 @@ def test_being_stopped_still_cleans_up(monkeypatch, small_project):
     finally:
         signal.signal(signal.SIGTERM, before)
     assert done == ["clean"] and stop.value.code == 143
+
+
+def test_a_mistake_in_taster_never_looks_like_an_answer(ready, monkeypatch, capsys):
+    argv = ready(Report("lib", "shop", ADD, "ok"))
+    monkeypatch.setattr(cli.Taster, "consider", lambda self, want: {}["status"])
+    assert cli.main(argv) == cli.FAILED
+    out = capsys.readouterr()
+    assert not out.out and "nothing is known" in out.err

@@ -60,6 +60,9 @@ def main(argv: list[str] | None = None) -> int:
     except (ProjectError, TrialError, ServiceError, pull.PullError, ValueError) as error:
         print(f"taster: {_clean(str(error))}", file=sys.stderr)
         return FAILED
+    except Exception as error:  # a mistake in Taster must never look like an answer
+        print(f"taster: stopped with an error, so nothing is known about this library: {type(error).__name__}", file=sys.stderr)
+        return FAILED
     print(json.dumps({**report.as_dict(), "handed_over": where}, indent=2) if args.json else _show(report, where))
     return EXIT[report.verdict]
 
