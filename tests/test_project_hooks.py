@@ -71,3 +71,95 @@ def test_error_still_denied(monkeypatch, capsys, small_project):
     assert cli.main(["guard"]) == 0
     out = json.loads(capsys.readouterr().out)["hookSpecificOutput"]
     assert out["permissionDecision"] == "deny" and out["permissionDecisionReason"].endswith("Ask the person before you go on.")
+
+
+def patch_event(root, body):
+    return event(root, "*** Begin Patch\n" + body + "\n*** End Patch", "apply_patch")
+
+
+def test_multiple_files_and_context_are_judged_without_writing(tmp_path):
+    root = tmp_path
+    path = root / "package.json"
+    path.write_text('{\n  "dependencies": {\n    "kept": "1"\n  }\n}\n')
+    (root / "requirements.txt").write_text("existing\n")
+    call = patch_event(root, '''*** Update File: package.json
+@@
+   "dependencies": {
++    "new": "^2",
+     "kept": "1"
+*** Add File: requirements-dev.txt
++bad==1
+*** Update File: README.md
+@@
++pip install text''')
+    asked = []
+
+    def consider(project, want):
+        asked.append(want)
+        return Report(want, "app", REFUSE if want == "bad==1" else ASK_PERSON, "issue")
+
+    result = guard.answer(call, consider)["hookSpecificOutput"]
+    assert result["permissionDecision"] == "deny" and "bad==1" in result["permissionDecisionReason"]
+    assert asked == ["new@^2", "bad==1"]
+    assert not (root / "requirements-dev.txt").exists() and "new" not in path.read_text()
+
+
+def test_move_with_multiple_hunks(tmp_path):
+    (tmp_path / "requirements.txt").write_text("old\n")
+    (tmp_path / "other").write_text("# hello\nfirst\nmiddle\nlast\n")
+    call = patch_event(tmp_path, """*** Update File: other
+*** Move to: requirements-dev.txt
+@@ # hello
+-first
++bad
+@@
+ middle
+-last
++other
+*** End of File""")
+    asked = []
+    assert guard.answer(call, judge(ADD, asked))["hookSpecificOutput"]["additionalContext"]
+    assert asked == ["bad", "middle", "other"]
+
+
+def test_move_without_edits(tmp_path):
+    (tmp_path / "requirements.txt").write_text("")
+    (tmp_path / "other").write_text("bad\n")
+    call = patch_event(tmp_path, "*** Update File: other\n*** Move to: requirements.txt")
+    assert guard.answer(call, judge(REFUSE))["hookSpecificOutput"]["permissionDecision"] == "deny"
+
+
+@pytest.mark.parametrize("body", [
+    "*** Add File: package.json\n+{bad",
+    "*** Add File: package.json\n+{\"dependencies\": []}",
+    "*** Add File: pyproject.toml\n+[project",
+    "*** Update File: requirements.txt\n@@\n-missing\n+lib",
+    "*** Update File: missing\n*** Move to: requirements.txt",
+    "*** Add File: ../package.json\n+{}",
+    "*** Update File: requirements.txt\n@@\nnot a hunk",
+    "*** Add File: requirements.txt\n+lib\n*** Move to: requirements.txt",
+    "*** Bad Header: package.json",
+])
+def test_unreadable_patch_stops(tmp_path, body):
+    (tmp_path / "requirements.txt").write_text("old\n")
+    reply = guard.answer(patch_event(tmp_path, body), None)
+    assert reply["hookSpecificOutput"]["permissionDecision"] == "deny"
+
+
+def test_missing_patch_stops(tmp_path):
+    assert guard.answer(event(tmp_path, "", "apply_patch"), None)["hookSpecificOutput"]["permissionDecision"] == "deny"
+
+
+def test_unrelated_and_removal_are_not_installs(tmp_path):
+    call = patch_event(tmp_path, "*** Add File: note.txt\n+pip install example\n*** Delete File: requirements.txt")
+    assert guard.answer(call, None) is None
+
+
+def test_toml_patch_asks_person(small_project):
+    call = patch_event(small_project, '''*** Update File: pyproject.toml
+@@
+ dependencies = [
++    "lib",
+'''.rstrip())
+    result = guard.answer(call, judge(ASK_PERSON))["hookSpecificOutput"]
+    assert result["permissionDecision"] == "deny" and result["permissionDecisionReason"].endswith("Ask the person before you go on.")

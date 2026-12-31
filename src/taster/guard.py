@@ -19,7 +19,7 @@ from dataclasses import dataclass, field
 from functools import reduce
 from pathlib import Path
 
-from . import guard_npm, semver
+from . import guard_npm, patch, semver
 from .agent import ADD, REFUSE, Report
 from .kinds import JAVASCRIPT, PYTHON, Kind
 from .project import Project, ProjectError
@@ -392,6 +392,17 @@ def _answer(event, consider, memory):
     tool_input = {} if late else event.get("tool_input") or {}
     command = tool_input.get("command", "")
     where = Path(event.get("cwd") or ".")
+    if not late and (event.get("tool_name") == "apply_patch" or
+                     "turn_id" in event and isinstance(command, str) and command.lstrip().startswith("*** Begin Patch")):
+        try:
+            edits = patch.edits(command, where, _is_list)
+        except (AttributeError, OSError, RuntimeError, TypeError, ValueError):
+            return _reply("deny", "Taster couldn't read this patch safely. Check the paths, file contents and patch context.")
+        replies = []
+        for path, text in edits.items():
+            kind = JAVASCRIPT if path.name == "package.json" else PYTHON
+            replies.append(_decide(event, kind, where, Adds(), (path, text), False, False, consider, memory))
+        return _strongest(replies)
     try:
         adds = read(command) if command else Adds()
         edit = _after_edit(tool_input, where) if tool_input and not command else None
@@ -413,6 +424,10 @@ def _answer(event, consider, memory):
         replies.append(_decide(event, JAVASCRIPT, where, Adds(), edit, False, late, consider, memory))
     if adds.names or adds.files or itself or late or edit and edit[0].name != "package.json":
         replies.append(_decide(event, PYTHON, where, adds, edit, itself, late, consider, memory))
+    return _strongest(replies)
+
+
+def _strongest(replies):
     order = ["deny", "block", "ask", ""]
     said = lambda reply: reply.get("decision") or reply.get("hookSpecificOutput", {}).get("permissionDecision", "")  # noqa: E731
     return min((r for r in replies if r), key=lambda r: order.index(said(r)), default=None)
