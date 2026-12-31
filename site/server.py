@@ -59,6 +59,8 @@ CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'
        "img-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
 
 
+# Exa and Firecrawl cost credits. At most this many new answers a day; kept answers are free. Then the free sources have to do.
+PAID_A_DAY = {"moves": int(os.environ.get("TASTER_SEARCHES_A_DAY", "6")), "page": int(os.environ.get("TASTER_PAGES_A_DAY", "40"))}
 LAST_KNOWN = json.loads((ROOT / "recorded/replacements.json").read_text(encoding="utf-8"))
 
 
@@ -100,6 +102,24 @@ def metadata(name: str, version: str) -> Package | None:
                    description=str(info.get("description") or "")[:60_000])
 
 
+class CarefulServices(ProduckServices):
+    """The same services, with a daily limit on the ones that cost credits."""
+
+    spent = {need: deque() for need in PAID_A_DAY}
+    lock = threading.Lock()
+
+    def _first(self, need, code):
+        if need in PAID_A_DAY:
+            with self.lock:
+                used, now = self.spent[need], time.monotonic()
+                while used and used[0] <= now - 24 * HOUR:
+                    used.popleft()
+                if len(used) >= PAID_A_DAY[need]:
+                    raise ServiceError("Produck", "This page's limit for today is reached")
+                used.append(now)
+        return super()._first(need, code)
+
+
 def connect(deadline: float) -> ProduckServices:
     def wait(delay):
         if time.monotonic() + delay >= deadline:
@@ -110,7 +130,7 @@ def connect(deadline: float) -> ProduckServices:
         raise TimeoutError
     router = Router.from_environment()
     router.timeout, router.wait = SOCKET_TIMEOUT, wait
-    services = ProduckServices(router, wait=wait, keep=Path(tempfile.gettempdir()) / "taster-pages")
+    services = CarefulServices(router, wait=wait, keep=Path(tempfile.gettempdir()) / "taster-pages")
     services.connect()
     return services
 

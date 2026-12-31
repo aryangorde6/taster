@@ -35,49 +35,74 @@
    "name": "meteorjson",
    "projects": [
     {
+     "name": "langgenius/dify",
+     "stars": 164018,
+     "link": "https://github.com/langgenius/dify/pull/49107"
+    },
+    {
+     "name": "vllm-project/vllm",
+     "stars": 99944,
+     "link": "https://github.com/vllm-project/vllm/pull/73410"
+    },
+    {
      "name": "home-assistant/core",
-     "stars": 93465,
+     "stars": 93472,
      "link": "https://github.com/home-assistant/core/pull/197772"
     },
     {
      "name": "BerriAI/litellm",
-     "stars": 66429,
+     "stars": 66454,
      "link": "https://github.com/BerriAI/litellm/pull/57901"
     },
     {
      "name": "langchain-ai/langgraph",
-     "stars": 47036,
+     "stars": 47052,
      "link": "https://github.com/langchain-ai/langgraph/pull/10101"
     },
     {
      "name": "getsentry/sentry",
-     "stars": 46073,
+     "stars": 46076,
      "link": "https://github.com/getsentry/sentry/pull/134317"
     },
     {
      "name": "gradio-app/gradio",
-     "stars": 44451,
+     "stars": 44449,
      "link": "https://github.com/gradio-app/gradio/pull/14145"
     },
     {
+     "name": "getzep/graphiti",
+     "stars": 34071,
+     "link": "https://github.com/getzep/graphiti/pull/2317"
+    },
+    {
      "name": "python/mypy",
-     "stars": 20797,
+     "stars": 20799,
      "link": "https://github.com/python/mypy/pull/22620"
     },
     {
      "name": "livekit/agents",
-     "stars": 16136,
+     "stars": 16140,
      "link": "https://github.com/livekit/agents/pull/9120"
     },
     {
      "name": "dlt-hub/dlt",
-     "stars": 6265,
+     "stars": 6263,
      "link": "https://github.com/dlt-hub/dlt/pull/4763"
     },
     {
-     "name": "music-assistant/server",
-     "stars": 3544,
-     "link": "https://github.com/music-assistant/server/pull/8883"
+     "name": "TracecatHQ/tracecat",
+     "stars": 3987,
+     "link": "https://github.com/TracecatHQ/tracecat/pull/4681"
+    },
+    {
+     "name": "esphome/device-builder",
+     "stars": 166,
+     "link": "https://github.com/esphome/device-builder/pull/3166"
+    },
+    {
+     "name": "bluesky/tiled",
+     "stars": 103,
+     "link": "https://github.com/bluesky/tiled/pull/1692"
     }
    ]
   }

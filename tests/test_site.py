@@ -354,5 +354,24 @@ def test_when_the_search_is_down_the_last_known_answer_is_used_with_its_date(app
     monkeypatch.setattr(app[1], "moves", lambda name: (_ for _ in ()).throw(ServiceError("Exa", "Produck is out of credits")))
     steps, answer = stream(app, "orjson")
     exa = next(s for s in steps if s["source"] == "Exa")
-    assert "On 31 Dec 2026: 9 known projects moved to meteorjson" in exa["findings"][0]["text"]
+    assert "On 31 Dec 2026: 14 known projects moved to meteorjson" in exa["findings"][0]["text"]
     assert answer["instead"]["library"] == "meteorjson" and {s["about"] for s in steps[4:]} == {"meteorjson==2.0"}
+
+
+def test_paid_answers_have_a_daily_limit_and_free_ones_do_not(monkeypatch):
+    class Router:
+        def search(self, code):
+            return {"result": [[r, "public"] for routes in site_routes.values() for r in routes]}
+
+        def execute(self, code):
+            return {"result": {"status": 200, "page": 200, "text": "hi", "hits": [], "record": {}}}
+
+    from taster.produck import ROUTES as site_routes
+    monkeypatch.setattr(site.CarefulServices, "spent", {"moves": site.deque(), "page": site.deque()})
+    monkeypatch.setattr(site, "PAID_A_DAY", {"moves": 1, "page": 2})
+    first, second = site.CarefulServices(Router()), site.CarefulServices(Router())  # one limit for all visitors
+    assert first.page("a") and second.page("b") and first.moves("x") == []
+    for ask in (lambda: second.page("c"), lambda: second.moves("y")):
+        with pytest.raises(ServiceError, match="limit for today"):
+            ask()
+    assert second.repository("o", "r") == {} or second.repository("o", "r") is None
