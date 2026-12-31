@@ -131,6 +131,8 @@ def npm_tree(lock: dict) -> Inventory:
                         edges[path].append(target)
                         break
                     if not parent:
+                        if section == "dependencies" and name not in info.get("optionalDependencies", {}):
+                            raise TrialError("npm's lock file is missing a required dependency")
                         break
                     parent = parent.rpartition("node_modules/")[0]
     return Inventory(packages, edges)
@@ -157,11 +159,15 @@ def installed(machine, lock=None) -> Inventory:
     for module, owners in rows.pop().items():
         for owner in owners:
             modules.setdefault(PYTHON.key(owner), []).append(module)
+    installed_names = {PYTHON.key(r[0]) for r in rows}
     for name, version, requires, links, homepage, words in rows:
         key = PYTHON.key(name)
         urls = tuple([link.split(",", 1)[-1].strip() for link in links] + [homepage])
         packages[key] = Package(name, version, links=urls, description=words)
         edges[key] = [PYTHON.key(m[1]) for line in requires if (m := _NAME.match(line))]
+        for line in requires:
+            if ";" not in line and (m := _NAME.match(line)) and PYTHON.key(m[1]) not in installed_names:
+                raise TrialError("an installed library is missing a required dependency")
     return Inventory(packages, edges, modules)
 
 

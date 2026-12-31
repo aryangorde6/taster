@@ -8,7 +8,7 @@ import signal
 import sys
 from pathlib import Path
 
-from . import __version__, coder, guard, pull, replace
+from . import __version__, audit, coder, guard, pull, replace
 from .agent import ADD, ASK_PERSON, REFUSE, Event, Report, Taster, library
 from .checks import ASK, BLOCK
 from .kinds import JAVASCRIPT, PYTHON
@@ -41,11 +41,13 @@ def main(argv: list[str] | None = None) -> int:
     swap.add_argument("library")
     swap.add_argument("--with", dest="choice", metavar="NAME", help="try a replacement you choose")
     swap.add_argument("--agent", metavar="COMMAND", help="a trusted editor that reads its task from stdin")
-    for sub in (add, swap):
+    check = commands.add_parser("check", help="check existing libraries and what they bring")
+    for sub in (add, swap, check):
         language = sub.add_mutually_exclusive_group()
         language.add_argument("--js", dest="kind", action="store_const", const=JAVASCRIPT, help="use package.json")
         language.add_argument("--python", dest="kind", action="store_const", const=PYTHON, help="use the Python project")
         sub.add_argument("--project", type=Path, default=Path("."), help="the project it is for (default: this folder)")
+    for sub in (add, swap):
         hand = sub.add_mutually_exclusive_group()
         hand.add_argument("--branch", action="store_true", help="if it passes, commit the change on a new branch")
         hand.add_argument("--pull-request", action="store_true", help="if it passes, push that branch and open a pull request")
@@ -63,8 +65,12 @@ def main(argv: list[str] | None = None) -> int:
         return _protect(args.project)
 
     try:
-        if args.command == "replace":
-            code, result = replace.run(Project.load(args.project, kind=args.kind), args, _services, _say)
+        if args.command in ("check", "replace"):
+            project = Project.load(args.project, kind=args.kind)
+            if args.command == "check":
+                code, result = audit.run(project, _check_services)
+            else:
+                code, result = replace.run(project, args, _services, _say)
             print("\n".join(_clean(line) for line in result.split("\n")))
             return code
         say = (lambda event: None) if args.json else _say
@@ -91,6 +97,13 @@ def main(argv: list[str] | None = None) -> int:
         return FAILED
     print(json.dumps({**report.as_dict(), "handed_over": where}, indent=2) if args.json else _show(report, where))
     return EXIT[report.verdict]
+
+
+def _check_services() -> ProduckServices:
+    services = ProduckServices.from_environment()
+    services.needs = ("holes", "repository")
+    services.connect()
+    return services
 
 
 def _services() -> ProduckServices:

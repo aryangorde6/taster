@@ -160,6 +160,8 @@ _GIVE_IT_TIME = 15  # seconds before Produck is asked again after no answer. Its
 
 
 class ProduckServices:
+    needs = tuple(ROUTES)
+
     def __init__(self, router: Router, wait: Callable[[float], None] = time.sleep, keep: Path | None = None, kind: Kind = PYTHON):
         self.kind = kind
         self.router, self.wait, self.keep = router, wait, keep
@@ -187,7 +189,7 @@ class ProduckServices:
             self._down = time.monotonic(), error
 
     def _find_routes(self) -> None:
-        ids = [route for routes in ROUTES.values() for route in routes]
+        ids = [route for need in self.needs for route in ROUTES[need]]
         pairs = self._run("search", "Produck", "find routes", _FIND % json.dumps(ids))
         if not isinstance(pairs, list) or not all(isinstance(p, list) and len(p) == 2 and isinstance(p[0], str) for p in pairs):
             raise ServiceError("Produck", "sent a list of routes Taster can't read")
