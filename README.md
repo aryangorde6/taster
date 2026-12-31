@@ -77,6 +77,7 @@ Then, in your own project, choose one:
 taster add httpx                  # check it, try it, print the answer
 taster add httpx --branch         # the same, and if it passes, put the change on its own branch
 taster add httpx --pull-request   # the same, and push that branch and open a pull request with the evidence
+taster replace request --branch   # you already have a bad one: move your code to something better
 ```
 
 To make Claude Code ask Taster before it adds any library there:
@@ -115,6 +116,33 @@ A no doesn't finish anybody's work. So when no version of a library can go in, T
 4. The replacement goes through every check above, in the same clean machine, and its README is read too.
 
 For `orjson` that finds fourteen projects, vLLM, Home Assistant and Sentry among them, which moved to `meteorjson` in December 2026 (the video shows an earlier run, with nine). It also finds the catch in its README, a temporary fork that stops on 31 May 2027, so the answer there is "your call". For `pdfkit` it finds no such move, and says that it knows no replacement.
+
+### `taster replace`: the bad library you already have
+
+Stopping a new library is the easy half. An old one stays because the code has to change too. So Taster finds what known projects moved to, your coding agent moves your code, and your tests decide:
+
+```console
+$ taster replace request --branch
+
+  ok    1.8s  Your tests as they are now: 8 passed, 0 failed
+  ...
+  ok   51.6s  Your agent moved the code to got: orders.js, suppliers.js
+  ok    1.6s  The changed project, from scratch: 8 passed, 0 failed
+OUT  request@2.88.2 was deprecated by its makers
+IN   got@16.3.2: node-red/node-red, verdaccio/verdaccio and 2 more made the same move
+     Your agent changed 2 source files. Tests before: 8 passed, 0 failed. After: 8 passed, 0 failed.
+     47 packages went out and 21 came in.
+  Handed over: taster/replace-request
+```
+
+- Claude Code gets a copy of the committed files, a task and tools for editing files: no shell, no web, no Produck key. With `--agent` you can name another program. It keeps the rights it has on your computer, so only name one you trust.
+- Taster looks at its work before anything runs. A changed test, project file or lock file, a link, or an import of the old library ends it there.
+- The changed project is installed from scratch and tested with the network off. If tests fail or go missing, the agent gets one more try. After that, nothing is handed over.
+- The agent also lists what may behave differently now, and the pull request shows that list. Read it: tests only prove what they cover.
+
+This is a real run, 107 seconds, on a small shop we wrote to try it on. It hasn't been measured on other people's projects.
+
+### `taster protect`: the guard for your coding agent
 
 `taster protect` puts the same check in front of a coding agent. It reads each command before it runs, looks at edits to the project file and to requirements files, and takes a last look when the agent wants to stop. What is new is found by comparing with the last commit. It knows pip, uv, poetry, pdm and pipenv, and npm, pnpm, yarn and bun. An install it can't read, such as one inside another command, from a web address or through conda, is stopped. The agent gets the reason and the tried replacement, so it can finish the job.
 
