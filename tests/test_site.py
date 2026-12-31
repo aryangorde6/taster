@@ -375,3 +375,12 @@ def test_paid_answers_have_a_daily_limit_and_free_ones_do_not(monkeypatch):
         with pytest.raises(ServiceError, match="limit for today"):
             ask()
     assert second.repository("o", "r") == {} or second.repository("o", "r") is None
+
+
+def test_a_link_preview_gets_the_headers_and_starts_no_check(app):
+    for path, status in (("/", 200), ("/api/check?library=lib", 404)):
+        conn = http.client.HTTPConnection(*app[0].server_address, timeout=4)
+        conn.request("HEAD", path)
+        with conn.getresponse() as response:
+            assert response.status == status and not response.read()
+    assert not app[1].calls

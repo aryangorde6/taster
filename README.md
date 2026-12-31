@@ -2,6 +2,8 @@
 
 **Your coding agent wants to add a library. Taster tries it first.**
 
+**Try it now, nothing to install: [the live page](https://ta-e30563ee40d84562810c938a913c7991.ecs.ap-south-1.on.aws).** Type `orjson` or `python-jose`.
+
 Like a king's food taster: it checks the library, runs it on a clean machine next to your project, and then opens a pull request. When it has to say no, it finds out what other projects use instead, and tries that.
 
 ```console
@@ -113,7 +115,7 @@ Each answer decides the next question: a hole with a fix leads to the fixed vers
 
 ## The page
 
-[`site/`](site/) is a small web page for a first look: type a library, watch the checks as they happen, and see what to use instead. It only looks things up; the trial runs on your own computer. `PRODUCK_API_KEY=... python3 site/server.py`, then open http://127.0.0.1:8080. It uses nothing but Python's standard library, and has limits so that visitors can't use up the key.
+[`site/`](site/) is a small web page for a first look: type a library, watch the checks as they happen, and see what to use instead. It only looks things up; the trial runs on your own computer. `PRODUCK_API_KEY=... python3 site/server.py`, then open http://127.0.0.1:8080. It uses nothing but Python's standard library. [It is online here](https://ta-e30563ee40d84562810c938a913c7991.ecs.ap-south-1.on.aws), with limits for each visitor and for each day, so that nobody can use up the key; when the day's limit is reached, the free sources and the last known replacements take over, and the page says so.
 
 ## When something goes wrong
 

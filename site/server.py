@@ -419,7 +419,7 @@ class Handler(BaseHTTPRequestHandler):
             path = "/index.html"
         if path in FILES:
             return self.respond(200, FILES[path], (ROOT / path[1:]).read_bytes())
-        if path != "/api/check":
+        if path != "/api/check" or self.command == "HEAD":
             return self.send_error(404)
         if self.headers.get("Sec-Fetch-Site", "none") not in ("same-origin", "none"):
             return self.send_error(403)
@@ -444,6 +444,9 @@ class Handler(BaseHTTPRequestHandler):
                 data = data.replace(json.dumps(secret)[1:-1], "[redacted]")
             self.wfile.write(f"data: {data}\n\n".encode())
             self.wfile.flush()
+
+    do_HEAD = do_GET  # link previews ask for the headers only
+
 
 
 if __name__ == "__main__":
