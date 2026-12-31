@@ -118,7 +118,7 @@ Firecrawl and Exa cost Produck credits, about one for each call, so their answer
 
 Each answer decides the next question: a hole with a fix leads to the fixed version, a hole without one to Exa, Exa's projects to GitHub, and the replacement back to all three. No account at any of these services is needed, only the Produck key.
 
-Two things don't go through it: PyPI, where pip gets the library itself (and the page its version and description), and GitHub's file server, for a README when the router's own route is refused.
+Three things don't go through it: PyPI, where pip gets the library itself (and the page its version and description), GitHub's file server, for a README when the router's own route is refused, and OSV and GitHub themselves while the router gives no answer.
 
 ## The page
 
@@ -128,12 +128,13 @@ Two things don't go through it: PyPI, where pip gets the library itself (and the
 
 **We broke it on purpose:** five requests, each with eight kinds of trouble, from a service that is down to the clean machine being killed halfway. In those 40 runs, **0 of 24 requests for a bad library let it in**. When Taster can't know, it asks a person or stops. They were run again after the last big round of fixes, with the same result for the bad ones. An earlier round of 35 found a mistake, now fixed: a killed machine used to be blamed on the library. The runs are in [`measure/`](measure/README.md#when-things-break-1).
 
-Two of these happened for real while building it. For a whole evening GitHub's usual route answered 403, because its limit is shared by everybody on the router. Later that night our Produck credits ran out in the middle of a test. Taster now does this:
+Three of these happened for real while building it. For a whole evening GitHub's usual route answered 403, because its limit is shared by everybody on the router. Later that night our Produck credits ran out in the middle of a test. And twice on 31 December Produck itself gave no answer for about a minute. Taster now does this:
 
 | Problem | What Taster does |
 |---|---|
 | A route is refused (403) | Uses another route that answers the same question |
 | A route is busy or times out | Tries again up to three times, waiting longer each time, or as long as the service asks, up to a minute |
+| Produck itself gives no answer | Asks OSV and GitHub directly, which need no key, reads the library's words from what pip gets, and says so. Only the search for a replacement has to wait |
 | A long page arrives cut short | Reads the part that came |
 | Only some packages got an answer | Asks again about the others only. A hole that is already known still counts as a no |
 | A page answer doesn't say whether the page exists | Counts as no answer, and is asked again |
