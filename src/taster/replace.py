@@ -100,6 +100,13 @@ def _fresh(machine, project, files, changed, checked, previous, main):
     return machine.test(project.test), lock, len(before - after), len(after - before)
 
 
+def _notes(text):
+    """The editor's list, each line flattened. Without a list, the start of what it said."""
+    _, mark, tail = text.rpartition("DIFFERENT:")
+    lines = [pull._flat(line.strip()[2:])[:300] for line in tail.splitlines() if mark and line.strip().startswith("- ")]
+    return [line for line in lines if line.strip()][:8] or [pull._flat(text)[:600] or "No notes supplied"]
+
+
 def _evidence(old, main, before, after, count, removed, added, notes):
     movers = old.instead.projects
     flat = pull._flat
@@ -117,9 +124,9 @@ def _evidence(old, main, before, after, count, removed, added, notes):
               f"     Your agent changed {count} source file{'s' if count != 1 else ''}. {tests}\n"
               f"     {removed} package{'s' if removed != 1 else ''} went out and {added} came in.")
     links = [p["link"] for p in movers[:5] if re.fullmatch(r"https://github\.com/[\w.-]+/[\w.-]+/pull/\d+/?", p["link"])]
-    note = flat(notes) or "No notes supplied"
-    body = result + "\n\n" + "\n".join(links) + "\n\n### The agent's own notes\n\n" + note + "\n"
-    return result + "\n     May behave differently: " + note, body
+    listed = _notes(notes)
+    body = result + "\n\n" + "\n".join(links) + "\n\n### The agent's own notes\n\n" + "\n".join("- " + line for line in listed) + "\n"
+    return result + "\n     May behave differently, says the agent:" + "".join("\n       - " + line for line in listed), body
 
 
 def _tests(step):

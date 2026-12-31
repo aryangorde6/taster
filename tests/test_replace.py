@@ -10,7 +10,7 @@ import pytest
 from taster import agent, cli, coder, inventory, npm, pull
 from taster.kinds import JAVASCRIPT, PYTHON
 from taster.project import Project
-from taster.replace import _same
+from taster.replace import _notes, _same
 from taster.trial import Package, Probe, Step
 from test_agent import FakeServices, hole
 
@@ -372,3 +372,11 @@ def test_default_editor_has_only_file_tools(monkeypatch, tmp_path):
     assert args[1:] == ("-p", "--tools", "Read,Edit,Write,Glob,Grep", "--permission-mode", "acceptEdits",
                         "--strict-mcp-config", "--no-session-persistence")
     assert options["cwd"] == tmp_path and not options.get("shell")
+
+
+def test_the_agents_list_is_short_and_flat():
+    said = "I moved it.\nDIFFERENT:\n- `got` retries <b>twice</b>\n\n- " + "x" * 900 + "\n" + "- more\n" * 20
+    lines = _notes(said)
+    assert lines[0] == " got  retries  b twice /b " and len(lines[1]) == 300 and len(lines) == 8
+    assert _notes("no list\nhere") == ["no list here"] and _notes("") == ["No notes supplied"]
+    assert _notes("DIFFERENT:\n- none") == ["none"]
