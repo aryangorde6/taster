@@ -25,7 +25,8 @@ from taster.trial import CleanMachine, TrialError
 REQUESTS = {"python-jose": "bad", "pdfkit": "bad", "mistune==2.0.2": "bad", "python-dateutil": "good", "rich": "good"}
 OSV, GITHUB, FIRECRAWL, EXA = '"osv:', '"github:', '"firecrawl:', '"exa:'
 DOWN = {"OSV is down": [OSV], "GitHub is down": [GITHUB], "Firecrawl is down": [FIRECRAWL], "Exa is down": [EXA]}
-BREAKS = [*DOWN, "every service fails once, then works", "the connection to Produck drops after the first answer",
+SERVICE = {"OSV": "OSV is down", "GitHub": "GitHub is down"}
+BREAKS = [*DOWN, "Produck is down from the start", "every service fails once, then works", "the connection to Produck drops after the first answer",
           "every answer is an error page", "the clean machine is killed during the trial"]
 
 
@@ -33,6 +34,11 @@ class BrokenRouter(Router):
     """The real router, with one thing wrong. Whatever isn't broken still goes to the real services."""
 
     how = ""
+
+    def search(self, code: str):
+        if self.how.startswith("Produck is down"):
+            raise ServiceError("Produck", "answered 504")
+        return super().search(code)
 
     def execute(self, code: str):
         service = next(s for s in (OSV, GITHUB, FIRECRAWL, EXA) if s in code)
@@ -52,6 +58,15 @@ class BrokenRouter(Router):
     def _unavailable(code: str) -> list[dict]:
         packages = json.loads(re.search(r"const packages = (\[.*?\]), route_id", code, re.S)[1])
         return [{"name": name, "version": version, "status": 503} for name, version in packages]
+
+
+class BrokenServices(ProduckServices):
+    """A service that is down doesn't answer a direct question either."""
+
+    def _directly(self, service, problem, ask):
+        if self.router.how == SERVICE[service]:
+            raise problem
+        return super()._directly(service, problem, ask)
 
 
 LOCK = threading.Lock()
@@ -79,7 +94,7 @@ def run(job: tuple[str, str, Path]) -> dict:
     started = time.monotonic()
     row = {"broken": how, "request": want, "kind": REQUESTS[want]}
     try:
-        report = Taster(Project.load(root), ProduckServices(router, keep=KEPT if how in FREE else None), say, machine).consider(want)
+        report = Taster(Project.load(root), BrokenServices(router, keep=KEPT if how in FREE else None), say, machine).consider(want)
         row |= {"answer": report.verdict, "line": report.requirement, "said": report.headline,
                 "instead": f"{report.instead.name}: {report.instead.report.verdict}" if report.instead else report.instead_note}
     except (ServiceError, TrialError) as error:

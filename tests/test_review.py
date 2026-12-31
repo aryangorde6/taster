@@ -25,6 +25,7 @@ from taster.project import Project, ProjectError
 from taster.router import Router
 from taster.services import ServiceError
 from taster.trial import CleanMachine, Package, Probe, Step, TrialError
+from taster.versions import admits
 
 ROOT = Path(__file__).resolve().parents[1]
 LIB = Package("lib", "1.0", links=("https://github.com/o/lib",))
@@ -113,7 +114,7 @@ def test_r08_version_order_uses_all_release_segments():
 
 def test_r09_specifiers_distinguish_different_releases():
     mismatches = [("==2.0", "2.0rc1"), (">=1.0.post1", "1.0"), ("==1!2", "1!3")]
-    assert [checks.admits(*pair) for pair in mismatches] == [False] * 3
+    assert [admits(*pair) for pair in mismatches] == [False] * 3
 
 
 def test_r10_a_timeout_during_retest_is_inconclusive(small_project):
@@ -226,8 +227,10 @@ def test_r23_large_wrapped_readme_keeps_decodable_prefix(monkeypatch):
 def test_r24_null_route_result_is_a_service_error():
     fake = FakeRouter()
     fake.search = lambda code: {"result": None}
+    produck = ProduckServices(fake)
+    produck.connect()  # no Python error, and the run goes on: OSV and GitHub have a second way
     with pytest.raises(ServiceError):
-        ProduckServices(fake).connect()
+        produck.page("https://pypi.org/project/lib/")
 
 
 def test_r25_empty_tool_result_is_a_service_error(monkeypatch):

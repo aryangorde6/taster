@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 
 from .kinds import JAVASCRIPT
 from .trial import Package
-from .versions import admits, order
+from .versions import order
 
 BLOCK, ASK, NOTE = "block", "ask", "note"  # stops it, needs a person, worth knowing
 QUIET_YEARS = 2
@@ -86,13 +86,19 @@ _OLDER = re.compile(r"(?P<python>\b(?:c?python|pypy|django|node)\b[^.]*?)?(?P<be
                     r"(?:\b(?:versions?|releases?|v)\s*)?(?<![\d.])v?(?P<number>\d+(?:\.\d+)*)(?:\.x)?[^.\d]*$", re.I)
 
 
+# The one word before "is unmaintained", when it is written like a name: a capital letter in the middle of a sentence.
+_SUBJECT = re.compile(r"[a-z,(]\s+\(?(?:that\s+)?([A-Z][\w.@/-]*)\s+(?:is|was|has been)\s*(?:now\s+|officially\s+|currently\s+)*$")
+_NOT_A_LIBRARY = {"it", "this", "that", "which", "development", "maintenance", "support", "work", "project", "package", "library", "module",
+                  "repository", "repo", "code", "github", "npm", "pypi"}
+
+
 def page(package: Package, url: str, text: str) -> list[Finding]:
     """What a library's page says about its future. A sentence often runs over several lines, so whole paragraphs are read."""
     paragraphs = [" ".join(_MARKUP.sub(" ", p).split()) for p in re.split(r"\n\s*\n", text)]
     paragraphs = [p for p in paragraphs if p]
     for words, after in zip(paragraphs, [*paragraphs[1:], ""]):
         for match in _GIVEN_UP.finditer(words):
-            if _about_an_older_one(words[:match.start()], package.version):
+            if _about_an_older_one(words[:match.start()], package) or _about_another(words[:match.start()], match[0], package):
                 continue
             quote = words[max(0, match.start() - 70):match.end() + 70]
             if "temporary" in match[0].lower():  # until when is usually in the next sentence
@@ -102,15 +108,27 @@ def page(package: Package, url: str, text: str) -> list[Finding]:
     return [Finding(NOTE, "Firecrawl", f"{package.name}'s own page doesn't say it was given up", url, package.name)]
 
 
-def _about_an_older_one(before: str, version: str) -> bool:
+def _about_another(before: str, notice: str, package: Package) -> bool:
+    """Whether the sentence names another library: got's page says "Note that Request is unmaintained"."""
+    named = _SUBJECT.search(before + (re.match(r"\s*(?:is|was|has been)\b", notice) or [""])[0])
+    if not named or named[1].lower() in _NOT_A_LIBRARY:
+        return False
+    plain = lambda text: re.sub(r"[^a-z0-9]", "", text.lower())  # noqa: E731
+    own = plain(package.name) + " " + " ".join(plain(link) for link in package.links)  # xlsx lives in the repository "sheetjs"
+    return plain(named[1]) not in own
+
+
+def _about_an_older_one(before: str, package: Package) -> bool:
     """Whether the sentence is about something else: "versions before 2.0 are no longer supported", or "Python 3.8 is"."""
     named = _OLDER.search(re.split(r"(?<!\d)[.!?]\s|[.!?]\s(?=[A-Z])", before)[-1])
     if not named:
         return False
     if named["python"]:
         return True
-    old = named["number"]
-    return order(version) >= order(old) if named["before"] else order(version) > order(old) and not admits(f"=={old}.*", version)
+    old, version, order = named["number"], package.version, package.kind.order
+    if named["before"]:
+        return order(version) >= order(old)
+    return order(version) > order(old) and not package.kind.admits(old if package.kind is JAVASCRIPT else f"=={old}.*", version)
 
 
 def github_repository(package: Package) -> tuple[str, str] | None:

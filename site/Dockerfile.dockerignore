@@ -13,6 +13,7 @@
 !src/taster/semver.py
 !src/taster/npm.py
 !src/taster/hook.js
+!src/taster/direct.py
 !site/server.py
 !site/index.html
 !site/style.css

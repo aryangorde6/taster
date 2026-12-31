@@ -123,10 +123,12 @@ class Taster:
                 break
             if self.kind is JAVASCRIPT:
                 retry = npm.retry(asked, main, blocks)
+                own = next((f for f in blocks if f.package == main.name), None)
+                why = own.text if own else f"{main.pin} brings something with a serious hole: {blocks[0].text}"
                 if not retry:
                     report.dead_end = True
-                    return _end(report, REFUSE, blocks[0].text)
-                report.skipped.append(blocks[0].text)
+                    return _end(report, REFUSE, why)
+                report.skipped.append(why)
                 asked = retry
                 continue
             if any(not f.fixed_in for f in blocks):
@@ -263,7 +265,8 @@ class Taster:
                 "Firecrawl": (f"Read {main.name}'s own page", docs)}
         with ThreadPoolExecutor(len(jobs)) as pool:
             running = {source: pool.submit(self._ask, report, source, what, job) for source, (what, job) in jobs.items()}
-            return checks.withdrawn(main) + [finding for future in running.values() for finding in future.result()]
+            found = checks.withdrawn(main) + [finding for future in running.values() for finding in future.result()]
+        return found + [asked_directly(service, said) for service, said in getattr(self.services, "around", {}).items()]
 
     def _ask(self, report: Report, source: str, what: str, job: Callable[[], list[Finding]]) -> list[Finding]:
         started = time.monotonic()
@@ -337,6 +340,10 @@ class Taster:
     def _event(self, report: Report, event: Event) -> None:
         report.events.append(event)
         self.say(event)
+
+
+def asked_directly(service: str, said: str) -> Finding:
+    return Finding(NOTE, service, f"Asked directly, not through Produck: {said}", {"OSV": "https://osv.dev"}.get(service, "https://github.com"))
 
 
 def own_words(services: Services, package: Package, page: str, closely: bool = False) -> list[Finding]:

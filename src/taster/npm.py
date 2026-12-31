@@ -65,7 +65,8 @@ def changes(before: dict, after: dict, name: str) -> list[Package]:
         prior = old.get(path, {}).get("version", "")
         if prior == version and path != main:
             continue
-        if info.get("optional") and not (_supports("linux", info.get("os", [])) and _supports("x64", info.get("cpu", []))):
+        if info.get("optional") and not (_supports("linux", info.get("os", [])) and _supports("x64", info.get("cpu", []))
+                                         and _supports("glibc", info.get("libc", []))):
             continue
         package = info.get("name") or path.rsplit("node_modules/", 1)[1]
         if not version or not semver.exact(version) or JAVASCRIPT.library(package)[1] != package:

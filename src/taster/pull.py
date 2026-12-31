@@ -38,7 +38,9 @@ def body(report: Report, asked: Report | None = None) -> str:
     if len(report.packages) > 1:
         lines += ["", f"<details><summary>All {len(report.packages)} packages that go in</summary>", "", *[f"- `{p.pin}`" for p in report.packages], "", "</details>"]
     services = "OSV, GitHub, Firecrawl and Exa" if asked else "OSV, GitHub and Firecrawl"
-    lines += ["", f"{services} were asked through Produck. What this doesn't show: a package can still misbehave later, when its functions are called."]
+    directly = sorted({c["service"] for c in report.calls if c["tool"] == "direct"})
+    around = f" {' and '.join(directly)} had to be asked directly, because Produck gave no answer." if directly else ""
+    lines += ["", f"{services} were asked through Produck.{around} What this doesn't show: a package can still misbehave later, when its functions are called."]
     return "\n".join(lines) + "\n"
 
 
@@ -52,8 +54,9 @@ def _why_another(asked: Report) -> list[str]:
 
 def ready(project: Project) -> None:
     """The trial uses the files as they are now, and a branch starts from the last commit. Both must list the same libraries."""
-    if _git(project.root, "status", "--porcelain", "--", project.manifest):
-        raise PullError(f"{project.manifest} has changes that aren't committed. Commit them or set them aside first, so the branch holds what was tried")
+    files = [project.manifest] + [project.lock] * bool(project.lock)
+    if _git(project.root, "status", "--porcelain", "--", *files):
+        raise PullError(f"{' or '.join(files)} has changes that aren't committed. Commit them or set them aside first, so the branch holds what was tried")
 
 
 def make_branch(project: Project, report: Report) -> str:
@@ -63,13 +66,15 @@ def make_branch(project: Project, report: Report) -> str:
     ready(project)
     root = Path(_git(project.root, "rev-parse", "--show-toplevel"))
     inside = project.root.relative_to(root)
-    branch = "taster/add-" + re.sub(r"[^a-z0-9.]+", "-", re.split(r"[\[<>=!~]", report.requirement)[0].lower())
+    branch = "taster/add-" + re.sub(r"[^a-z0-9.]+", "-", project.kind.library(report.requirement)[1].lower()).strip("-")
     with tempfile.TemporaryDirectory(prefix="taster-") as folder:
         tree = Path(folder) / "tree"
         _git(root, "worktree", "add", "--quiet", "-b", branch, str(tree), "HEAD")
         try:
             changed = replace(project, root=tree / inside).add_dependency(report.requirement)
-            _git(tree / inside, "add", "--", changed)
+            if project.lock:  # npm's lock file, as the clean machine left it
+                (tree / inside / project.lock).write_text(report.lock_text, encoding="utf-8")
+            _git(tree / inside, "add", "--", changed, *[project.lock] * bool(project.lock))
             _git(tree / inside, "commit", "--quiet", "-m", f"Add {report.requirement}")
         except BaseException:
             _git(root, "worktree", "remove", "--force", str(tree))

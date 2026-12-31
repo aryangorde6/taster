@@ -218,3 +218,19 @@ def test_hook_watches_lifecycle_and_import_only(tmp_path):
                        env={"HOME": str(tmp_path), **env}, check=True)
     events = [json.loads(line) for line in (tmp_path / "seen").read_text().splitlines()]
     assert [(e["phase"], e["kind"]) for e in events] == [(p, k) for p in ("install", "import") for k in ("secret", "process")]
+
+
+@pytest.mark.parametrize("text, asks", [
+    ("## Migration guides\n\n- Request migration guide - (Note that Request is unmaintained)\n- Axios", False),
+    ("Note that Got is unmaintained.", True), ("Please note that this package is unmaintained.", True), ("Got is unmaintained.", True),
+    ("Sadly, Development is discontinued and nobody answers: this project is no longer maintained.", True),
+    ("Version 11 is no longer maintained.", False), ("Version 16 is no longer maintained.", True),
+])
+def test_a_page_that_calls_another_library_unmaintained(text, asks):
+    package = Package("got", "16.3.2", links=("https://github.com/sindresorhus/got",), kind=JS)
+    assert (checks.page(package, "u", text)[0].level == checks.ASK) is asks
+
+
+def test_a_project_with_another_name_still_speaks_about_itself():
+    package = Package("xlsx", "0.18.5", links=("https://github.com/SheetJS/sheetjs",), kind=JS)
+    assert checks.page(package, "u", "We are sorry that SheetJS is no longer maintained.")[0].level == checks.ASK

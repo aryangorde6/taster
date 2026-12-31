@@ -12,7 +12,7 @@ import urllib.request
 from collections.abc import Callable
 
 from . import __version__
-from .services import ServiceError
+from .services import Refused, ServiceError
 
 ADDRESS = "https://agentic.tryproduck.com/mcp"
 TRIES = 3
@@ -115,7 +115,7 @@ class Router:
                     # Produck uses 401 twice: for a bad key, and inside a normal reply when a service wants its own sign-in.
                     inside = b'"jsonrpc"' in (error.read(2000) or b"")
                     why = "that service needs a sign-in in Produck's Connections first" if inside else "the key was refused"
-                    raise ServiceError("Produck", why, attempts=attempt) from None
+                    raise Refused("Produck", why, attempts=attempt) from None
                 problem = f"answered {error.code}"
                 if error.code not in _AGAIN:
                     raise ServiceError("Produck", problem, attempts=attempt) from None

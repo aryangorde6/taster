@@ -5,7 +5,7 @@ import pytest
 
 from taster import guard
 from taster.agent import ADD, ASK_PERSON, REFUSE, Report, Instead
-from taster.checks import admits
+from taster.versions import admits
 from taster.guard import Memory, Unclear, answer, libraries
 from taster.project import ProjectError
 from taster.services import ServiceError

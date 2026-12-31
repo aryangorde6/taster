@@ -8,6 +8,7 @@ import subprocess
 import sys
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlencode
@@ -437,3 +438,22 @@ def test_a_search_that_breaks_off_says_so_and_is_tried_again(app, monkeypatch):
     steps, answer = stream(app, "lib==1.0")
     assert answer["verdict"] == "refuse" and answer["instead"] is None
     assert not steps[-1]["ok"] and "stopped before it was done" in steps[-1]["findings"][0]["text"]
+
+
+def test_the_page_still_answers_when_produck_is_slow_or_down(monkeypatch):
+    """Produck gets a few seconds, then OSV and GitHub are asked directly and the answer says so."""
+    from taster import direct
+
+    def down(self, message):
+        self.wait(site.PRODUCK_FIRST + 1)  # the first pause would already be too long
+
+    monkeypatch.setenv("PRODUCK_API_KEY", SECRET)
+    monkeypatch.setattr(site.Router, "_post", down)
+    monkeypatch.setattr(direct, "_ask", lambda service, url, body=None: {"pushed_at": datetime.now(timezone.utc).isoformat(), "license": {"spdx_id": "MIT"},
+                        "html_url": "https://github.com/org/lib"} if service == "GitHub" else {"vulns": [{"id": "MAL-1"}]})
+    monkeypatch.setattr(site, "metadata", lambda name, version: site.Package(name, "2.0", links=("https://github.com/org/lib",), description="Words"))
+    with ThreadPoolExecutor(4) as pool:
+        events = list(site.lookup("lib", "", pool))
+    assert events[-1]["verdict"] == "refuse" and "malicious" in events[-1]["headline"]
+    said = [f["text"] for e in events if e["type"] == "step" for f in e["findings"]]
+    assert sum("Asked directly, not through Produck" in text for text in said) == 2

@@ -3,6 +3,19 @@ import zipfile
 
 import pytest
 
+from taster import direct
+from taster.services import ServiceError
+
+
+@pytest.fixture(autouse=True)
+def no_internet(monkeypatch):
+    """No test may ask the real OSV or GitHub. A test about the second way puts its own answers here."""
+
+    def nobody(service, url, body=None):
+        raise ServiceError(service, "gave no answer")
+
+    monkeypatch.setattr(direct, "_ask", nobody)
+
 
 def make_wheel(name: str, version: str, files: dict[str, str]) -> bytes:
     """A wheel built by hand, so tests can use a badly behaved package that exists nowhere else."""

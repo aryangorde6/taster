@@ -19,15 +19,17 @@ from dataclasses import dataclass, field
 from functools import reduce
 from pathlib import Path
 
-from .agent import ADD, REFUSE, Report, library
-from .versions import admits
+from . import guard_npm, semver
+from .agent import ADD, REFUSE, Report
+from .kinds import JAVASCRIPT, PYTHON, Kind
 from .project import Project, ProjectError
 from .services import ServiceError
 from .trial import TrialError, key
+from .versions import admits
 
 AT_ONCE = 3
 REMEMBER_SECONDS = 24 * 3600
-MANIFESTS = re.compile(r"^(pyproject\.toml|requirements[\w.-]*\.txt)$")
+MANIFESTS = re.compile(r"^(pyproject\.toml|requirements[\w.-]*\.txt|package\.json)$")
 _HEREDOC = re.compile(r"<<-?[ \t]*(['\"]?)(\w+)\1([^\n]*)\n(.*?)\n[ \t]*\2(?=\n|$)", re.S)
 _WRITES = re.compile(r"\bsed\s+[^\n;|]*-i|>\s*['\"]?[\w./-]*(pyproject\.toml|requirements)|\btee\b|write_text|\bopen\(|\.write\(|\bpatch\b|git apply|perl\s+-\S*i")
 # A first, quick look. Commands without any of this pass without being taken apart.
@@ -66,11 +68,16 @@ class Unclear(Exception):
 class Adds:
     names: list[str] = field(default_factory=list)
     files: list[str] = field(default_factory=list)  # lists of libraries, as in `pip install -r file`
+    npm: list[guard_npm.Asks] = field(default_factory=list)  # one for each JavaScript install
 
     def __iadd__(self, other: "Adds") -> "Adds":
         self.names += other.names
         self.files += other.files
+        self.npm += other.npm
         return self
+
+    def __bool__(self) -> bool:
+        return bool(self.names or self.files or self.npm)
 
 
 def libraries(command: str) -> list[str]:
@@ -83,11 +90,13 @@ def read(command: str) -> Adds:
     command = command.replace("\\\n", " ")
     if re.search(r"\bpython[\d.]*\b[^\n]*(\s-c\b|\s-?\s*<<)", command) and _IN_PYTHON.search(command):
         raise Unclear("the install is inside a script")
-    if not _ADDS.search(command):
+    if guard_npm.IN_CODE.search(command) and re.search(r"\b(node|bun|python[\d.]*)\b", command):
+        raise Unclear("the install is inside a script")
+    if not _adds(command):
         return Adds()
     for body in _HEREDOC.finditer(command):  # a script fed to a shell runs; any other text is only text
         line = command[command.rfind("\n", 0, body.start()) + 1:body.start()] + body[3]
-        if re.search(r"\b(ba|z|da|k)?sh\b", line) and _ADDS.search(body[4]):
+        if re.search(r"\b(ba|z|da|k)?sh\b", line) and (_ADDS.search(body[4]) or guard_npm.ADDS.search(body[4]) and read(body[4])):
             raise Unclear("the install is inside a script")
     command = _HEREDOC.sub(lambda m: m[3], command)
     try:
@@ -96,7 +105,7 @@ def read(command: str) -> Adds:
         words = list(lexer)
     except ValueError as error:
         raise Unclear("the command couldn't be read") from error
-    found, part, skip = Adds(), [], False
+    found, part, skip, folder, outside = Adds(), [], False, "", []
     for word in [*words, ";"]:
         if set(word) <= set(";&|()<>") and set(word) & set("<>"):  # a redirection: drop its number and its target
             if part and part[-1].isdigit():
@@ -105,11 +114,25 @@ def read(command: str) -> Adds:
         elif skip and not set(word) <= set(";&|()"):
             skip = False
         elif set(word) <= set(";&|()"):
-            found += _from_part(part)
+            if part[:1] == ["cd"] and len(part) == 2:
+                folder = os.path.join(folder, os.path.expanduser(part[1]))
+            adds = _from_part(part)
+            for asks in adds.npm:
+                asks.folder = os.path.join(folder, asks.folder)
+            found += adds
             part, skip = [], False
+            for sign in word:  # what a (cd app && ...) changes ends with it
+                if sign == "(":
+                    outside.append(folder)
+                elif sign == ")" and outside:
+                    folder = outside.pop()
         else:
             part.append(word)
     return found
+
+
+def _adds(text: str) -> bool:
+    return bool(_ADDS.search(text) or guard_npm.ADDS.search(text))
 
 
 def _from_part(words: list[str]) -> Adds:
@@ -120,11 +143,17 @@ def _from_part(words: list[str]) -> Adds:
     if not words:
         return Adds()
     first = words[0].rsplit("/", 1)[-1]
+    listed = Adds()
     for word in words[1:]:
+        if guard_npm.ADDS.search(word) and " " in word.strip() and first not in _ONLY_TEXT:  # sh -c "npm ci && npm test"
+            inside = read(word)
+            if inside.names or inside.files or any(asks.names for asks in inside.npm):
+                raise Unclear("the install is wrapped inside another command")
+            listed += inside
         if _ADDS.search(word) and (first in _SHELLS or {w.rsplit("/", 1)[-1] for w in words} & _SHELLS or re.search(r"\$\(|`", word)):
             raise Unclear("the install is wrapped inside another command")
-    if first in _ONLY_TEXT:
-        return Adds()
+    if first in _ONLY_TEXT or listed:
+        return listed
     for i, word in enumerate(words):
         program, rest = word.rsplit("/", 1)[-1], words[i + 1:]
         program = "pip" if re.fullmatch(r"pip[\d.]*", program) else program
@@ -132,7 +161,11 @@ def _from_part(words: list[str]) -> Adds:
             raise Unclear(f"{program} doesn't install from PyPI in a way that can be checked")
         if program == "pip-sync":
             return Adds(files=[w for w in rest if not w.startswith("-")] or ["requirements.txt"])
-        adds = _from_installer(program, rest) if program in _VERB else None
+        if program in guard_npm.MANAGERS:
+            asks = guard_npm.command(program, rest, Unclear)
+            adds = Adds(npm=[asks]) if asks else None
+        else:
+            adds = _from_installer(program, rest) if program in _VERB else None
         if adds is None:
             continue
         if "xargs" in words[:i]:
@@ -244,6 +277,8 @@ def _from_uv_run(rest: list[str]) -> Adds:
 
 def _lines(name: str, text: str) -> list[str]:
     """Every library a file asks for, as written. In a pyproject.toml that includes extras, groups and what builds it."""
+    if name == "package.json":
+        return guard_npm.lines(text)
     if name.endswith(".toml"):
         try:
             data = tomllib.loads(text)
@@ -265,7 +300,9 @@ def declared(name: str, text: str) -> dict[str, str]:
     """The libraries a manifest names: {plain name: the line as written}."""
     found: dict[str, str] = {}
     for line in _lines(name, text):
-        if match := re.match(r"[A-Za-z0-9][A-Za-z0-9._-]*", line):
+        if name == "package.json":
+            found.setdefault(guard_npm.name(line).lower(), line)
+        elif match := re.match(r"[A-Za-z0-9][A-Za-z0-9._-]*", line):
             found.setdefault(key(match[0]), line)
     return found
 
@@ -273,7 +310,7 @@ def declared(name: str, text: str) -> dict[str, str]:
 def _after_edit(tool_input: dict) -> tuple[Path, str] | None:
     """The project file an edit touches, and the text it would have afterwards."""
     path = Path(tool_input.get("file_path", ""))
-    if not _is_list(path):
+    if not _is_list(path) or "node_modules" in path.parts:
         return None
     after = tool_input["content"] if "content" in tool_input else path.read_text(encoding="utf-8") if path.is_file() else ""
     for change in tool_input.get("edits") or [tool_input]:
@@ -291,6 +328,8 @@ def _is_list(path: Path) -> bool:
 def _new_lines(name: str, now: str, before: str) -> list[str]:
     """Libraries the file names now that it didn't before."""
     had = {line.replace(" ", "") for line in _lines(name, before)}
+    if name == "package.json":
+        return [line for line in _lines(name, now) if line.replace(" ", "") not in had]
     own = {key(m[1])} if name.endswith(".toml") and (m := re.search(r'(?m)^name\s*=\s*["\']([^"\']+)', now)) else set()
     new = [line for line in _lines(name, now) if line.replace(" ", "") not in had and not re.match(r"(-r|--requirement)\b", line)]
     return [re.sub(r"\s*;.*$", "", line) for line in new if key(re.split(r"[\s\[<>=!~;@(]", line)[0]) not in own]
@@ -316,7 +355,7 @@ def _from_file(project: Project, path: Path, seen: set[Path]) -> list[str]:
         raise Unclear(f"{path.name} couldn't be read. Write the file first, then install it with a second command") from error
     before = _before(project, path)
     found = [] if before is None else _new_lines(path.name, now, before)
-    for line in _lines(path.name, now) if path.suffix != ".toml" else []:
+    for line in _lines(path.name, now) if path.suffix not in (".toml", ".json") else []:
         if match := re.match(r"(?:-r|--requirement)[\s=]*(\S+)", line):
             found += _from_file(project, path.parent / match[1], seen)
     return found
@@ -336,20 +375,40 @@ def answer(event: dict, consider: Callable[[Project, str], Report], memory: "Mem
     except (OSError, UnicodeDecodeError, KeyError) as problem:
         return _reply("ask", f"Taster couldn't read this change to the project's libraries: {type(problem).__name__}")
     itself = bool(command and _ITSELF.search(command))
-    if (itself or adds.files) and _writes_a_list(command, adds.files):
+    if (itself or adds.files) and _writes_a_list(command, adds.files) or adds.npm and guard_npm.WRITES.search(command):
         return _reply("deny", "Taster: change the project file and install it in two separate commands, so a new library can be checked in between.")
-    if not (adds.names or adds.files or edit or itself or late):
-        return None
+    replies = []
+    for asks in adds.npm:
+        if asks.as_listed and re.search(r"[$`*]", asks.folder):
+            return _cannot(Unclear(f"the folder {asks.folder!r} can't be known before the command runs"))
+        if not asks.names and not (where / asks.folder).is_dir():
+            continue  # a project that isn't here yet, such as one that is cloned first
+        replies.append(_decide(event, JAVASCRIPT, where / asks.folder, Adds(asks.names), None, asks.as_listed, late, consider, memory))
+    if edit and edit[0].name == "package.json" or late:
+        replies.append(_decide(event, JAVASCRIPT, where, Adds(), edit, False, late, consider, memory))
+    if adds.names or adds.files or itself or late or edit and edit[0].name != "package.json":
+        replies.append(_decide(event, PYTHON, where, adds, edit, itself, late, consider, memory))
+    order = ["deny", "block", "ask", ""]
+    said = lambda reply: reply.get("decision") or reply.get("hookSpecificOutput", {}).get("permissionDecision", "")  # noqa: E731
+    return min((r for r in replies if r), key=lambda r: order.index(said(r)), default=None)
+
+
+def _decide(event: dict, kind: Kind, where: Path, adds: Adds, edit: tuple[Path, str] | None, itself: bool, late: bool,
+            consider: Callable[[Project, str], Report], memory: "Memory | None") -> dict | None:
+    """The reply about the Python or the JavaScript libraries of one event."""
     try:
-        project = Project.load(_project_folder((edit[0] if edit else where).resolve())).as_committed()
+        project = Project.load(_project_folder((edit[0] if edit else where).resolve(), kind), kind=kind).as_committed()
     except ProjectError as problem:
         adding = adds.names or adds.files or (edit and declared(edit[0].name, edit[1]))
+        if itself and kind is JAVASCRIPT:  # a package.json that was never committed may name anything
+            manifest = where / "package.json"
+            adding = manifest.is_file() and guard_npm.lines(manifest.read_text(encoding="utf-8", errors="replace"))
         return _reply("ask", f"Taster has no project to try this in: {problem}") if adding else None
     manifest = project.root / project.manifest
     committed = _before(project, manifest)
     if committed is None:  # no commit to compare with, so what is on the disk now has to do
         committed = project.manifest_text()
-    wants = list(adds.names)
+    wants, members = list(adds.names), guard_npm.members(project.root) if kind is JAVASCRIPT else []
     try:
         if edit:
             path = edit[0].resolve()
@@ -357,19 +416,23 @@ def answer(event: dict, consider: Callable[[Project, str], Report], memory: "Mem
             wants = _new_lines(path.name, edit[1], path.read_text(encoding="utf-8") if before is None and path.is_file() else before or "")
         elif itself or late or adds.files:  # libraries may have been written into a file some other way
             seen: set[Path] = set()
-            listed = [where / f for f in adds.files] or [f for f in sorted(project.root.glob("requirements*.txt")) if f.is_file()]
+            listed = members if kind is JAVASCRIPT else [where / f for f in adds.files]
+            if kind is PYTHON and not listed:
+                listed = [f for f in sorted(project.root.glob("requirements*.txt")) if f.is_file()]
             for path in [manifest, *listed]:
                 wants += _from_file(project, path, seen)
     except Unclear as problem:
         return _cannot(problem) if not late else None
     have = declared(project.manifest, committed)
-    wants = [want for want in dict.fromkeys(wants) if not _covered(want, have)]
+    if own := guard_npm.own_names(members):
+        wants = [want for want in wants if guard_npm.name(want).lower() not in own]
+    wants = [want for want in dict.fromkeys(wants) if not _covered(want, have, kind)]
     if len(wants) > AT_ONCE and not late:
         return _reply("deny", f"That adds {len(wants)} libraries at once. Add at most {AT_ONCE} at a time, so each one can be tried.")
     refused, unsure, fine, offered = [], [], [], False
     for want in wants:
         try:
-            library(want)  # an address or an option in a list isn't something Taster can look up
+            kind.library(want)  # an address or an option in a list isn't something Taster can look up
             verdict, headline, instead = _judge(project, want, consider, memory)
         except (TrialError, ServiceError, ProjectError, ValueError) as problem:
             unsure.append(f"{want}: Taster couldn't finish its check ({problem}).")
@@ -431,7 +494,7 @@ def _another(report: Report) -> str:
     other = report.instead
     who = f"{', '.join(p['name'] for p in other.projects[:3])} made the same move"
     if other.report.verdict == ADD:
-        return (f". Use {other.report.requirement!r} instead: {TRIED}, and {who}. "
+        return (f". Use {other.report.to_add!r} instead: {TRIED}, and {who}. "
                 f"It is a different library, so write the code for {other.name}{note}")
     return f". {other.name} may do instead ({who}), but a person has to decide: {other.report.headline}{note}"
 
@@ -450,27 +513,33 @@ def _judge(project: Project, want: str, consider: Callable[[Project, str], Repor
         result = (REFUSE if report.instead and report.instead.report.verdict == ADD else result[0], result[1] + _another(report), "")
     if memory and report.instead and report.instead.report.verdict == ADD:
         other = report.instead.report
-        version = next((p.version for p in other.packages if key(p.name) == key(other.want)), "")
+        version = next((p.version for p in other.packages if project.kind.key(p.name) == project.kind.key(other.want)), "")
         memory.put(project, other.requirement, (ADD, other.headline, ""), version)
     if memory and (report.verdict == REFUSE or all(event.ok for event in report.events)):
-        name = _parts(want)[0]
-        tried = next((p.version for p in report.packages if key(p.name) == key(name)), "")
+        name = _parts(want, project.kind)[0]
+        tried = next((p.version for p in report.packages if project.kind.key(p.name) == project.kind.key(name)), "")
         memory.put(project, want, result, tried)
         if moved:
             memory.put(project, report.requirement, (ADD, report.headline, ""), tried)
     return result
 
 
-def _parts(want: str) -> tuple[str, str]:
+def _parts(want: str, kind: Kind = PYTHON) -> tuple[str, str]:
     """'lib[extra] >= 2' -> ('lib', '>=2')."""
+    if kind is JAVASCRIPT:
+        name = guard_npm.name(want)
+        spec = want[len(name) + 1:]
+        return name, "" if spec == "latest" else spec
     match = re.match(r"([A-Za-z0-9][A-Za-z0-9._-]*)?(?:\[[^\]]*\])?(.*)", want.replace(" ", ""))
     return match[1] or "", match[2]
 
 
-def _covers(entry: dict, want: str, spec: str) -> bool:
-    """Whether pip would bring the same release for this request as for one that was answered before."""
+def _covers(entry: dict, want: str, spec: str, kind: Kind = PYTHON) -> bool:
+    """Whether pip or npm would bring the same release for this request as for one that was answered before."""
     if not entry["tried"]:
-        return entry["answer"][0] == REFUSE and not _parts(entry["want"])[1]  # there is no such library, whatever version is asked for
+        return entry["answer"][0] == REFUSE and not _parts(entry["want"], kind)[1]  # there is no such library, whatever version is asked for
+    if kind is JAVASCRIPT:
+        return semver.admits(spec, entry["tried"]) and (not _parts(entry["want"], kind)[1] or semver.exact(spec))
     if not _extras(want) <= _extras(entry["want"]) or not admits(spec, entry["tried"]):
         return False
     newest = all(part.startswith(">") for part in _parts(entry["want"])[1].split(",") if part)  # nothing held pip back then
@@ -482,21 +551,22 @@ def _extras(want: str) -> set[str]:
     return {key(e.strip()) for e in found[1].split(",") if e.strip()} if found else set()
 
 
-def _covered(want: str, have: dict[str, str]) -> bool:
+def _covered(want: str, have: dict[str, str], kind: Kind = PYTHON) -> bool:
     """Whether this is a library the project already names, asked for without a different version."""
-    name = _parts(want)[0]
-    line = have.get(key(name))
+    name = _parts(want, kind)[0]
+    line = have.get(kind.key(name))
     return line is not None and (want == name or want.replace(" ", "") == line.replace(" ", ""))
 
 
-def _project_folder(where: Path) -> Path:
+def _project_folder(where: Path, kind: Kind = PYTHON) -> Path:
+    files = ("package.json",) if kind is JAVASCRIPT else ("pyproject.toml", "requirements.txt")
     start = where if where.is_dir() else where.parent
     for folder in (start, *start.parents):
-        if (folder / "pyproject.toml").is_file() or (folder / "requirements.txt").is_file():
+        if any((folder / file).is_file() for file in files):
             return folder
         if (folder / ".git").exists():
             break
-    raise ProjectError("no pyproject.toml or requirements.txt here")
+    raise ProjectError(f"no {' or '.join(files)} here")
 
 
 def _reply(decision: str, reason: str) -> dict:
@@ -524,7 +594,8 @@ def protect(folder: Path) -> Path:
 
 def has_commits(folder: Path) -> bool:
     try:
-        return Project.load(folder).committed_text("pyproject.toml") is not None
+        kind = JAVASCRIPT if (folder / "package.json").is_file() else PYTHON
+        return Project.load(folder, kind=kind).committed_text("pyproject.toml") is not None
     except ProjectError:
         return True  # that has its own message
 
@@ -541,18 +612,18 @@ class Memory:
         self.path = path or base / "taster" / "answers.json"
 
     def get(self, project: Project, want: str) -> tuple[str, str, str] | None:
-        name, spec = _parts(want)
-        known = [e for e in self._read().get(self._id(project), []) if e["name"] == key(name) and time.time() - e["at"] < REMEMBER_SECONDS]
+        name, spec = _parts(want, project.kind)
+        known = [e for e in self._read().get(self._id(project), []) if e["name"] == project.kind.key(name) and time.time() - e["at"] < REMEMBER_SECONDS]
         exact = next((e for e in known if e["want"] == want.replace(" ", "")), None)
         if exact:
             return tuple(exact["answer"])
-        same = next((e for e in known if not e["answer"][2] and _covers(e, want, spec)), None)
+        same = next((e for e in known if not e["answer"][2] and _covers(e, want, spec, project.kind)), None)
         return tuple(same["answer"]) if same else None
 
     def put(self, project: Project, want: str, result: tuple[str, str, str], tried: str) -> None:
         now, known = time.time(), self._read()
         known = {i: kept for i, entries in known.items() if (kept := [e for e in entries if now - e["at"] < REMEMBER_SECONDS])}
-        entry = {"at": now, "want": want.replace(" ", ""), "name": key(_parts(want)[0]), "tried": tried, "answer": list(result)}
+        entry = {"at": now, "want": want.replace(" ", ""), "name": project.kind.key(_parts(want, project.kind)[0]), "tried": tried, "answer": list(result)}
         known.setdefault(self._id(project), []).insert(0, entry)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         fresh = self.path.with_suffix(f".{os.getpid()}")
@@ -567,4 +638,4 @@ class Memory:
 
     @staticmethod
     def _id(project: Project) -> str:
-        return hashlib.sha256(f"{project.root}\0{project.manifest_text()}".encode()).hexdigest()
+        return hashlib.sha256(f"{project.root}\0{project.manifest_text()}".encode()).hexdigest()  # the manifest also tells the languages apart

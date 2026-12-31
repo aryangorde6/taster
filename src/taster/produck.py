@@ -20,7 +20,8 @@ from urllib.request import build_opener
 
 from .kinds import PYTHON, Kind
 from .router import Router, _NoRedirect
-from .services import LimitReached, ServiceError
+from . import direct
+from .services import LimitReached, Refused, ServiceError
 
 # What Taster needs to know, and the routes that can answer it, best first.
 ROUTES = {
@@ -155,6 +156,7 @@ _REPOSITORIES = """async () => {
   return { status: 200, found: ((reply.body || {}).items || []).map(keep) };
 }"""
 _REPOSITORY_NAME = re.compile(r"[\w.-]+/[\w.-]+")
+_GIVE_IT_TIME = 15  # seconds before Produck is asked again after no answer. Its outages today lasted about a minute
 
 
 class ProduckServices:
@@ -162,7 +164,9 @@ class ProduckServices:
         self.kind = kind
         self.router, self.wait, self.keep = router, wait, keep
         self.calls: list[dict] = []  # every call made, for the report
+        self.around: dict[str, str] = {}  # services that were asked directly, and what Produck had said
         self._usable: dict[str, str] | None = None
+        self._down: tuple[float, ServiceError] | None = None  # when Produck last gave no answer at all
         self._lock = threading.Lock()  # the three checks run at once, but routes are looked up once
 
     @classmethod
@@ -171,7 +175,18 @@ class ProduckServices:
         return cls(Router.from_environment(), keep=base / "taster" / "pages")
 
     def connect(self) -> None:
-        """Ask `search` which of the known routes exist and need no further sign-in."""
+        """Ask `search` which of the known routes exist and need no further sign-in.
+
+        When Produck gives no answer, the run goes on: OSV and GitHub have a second way, and Produck is asked again later.
+        """
+        try:
+            self._find_routes()
+        except Refused:
+            raise
+        except ServiceError as error:
+            self._down = time.monotonic(), error
+
+    def _find_routes(self) -> None:
         ids = [route for routes in ROUTES.values() for route in routes]
         pairs = self._run("search", "Produck", "find routes", _FIND % json.dumps(ids))
         if not isinstance(pairs, list) or not all(isinstance(p, list) and len(p) == 2 and isinstance(p[0], str) for p in pairs):
@@ -179,6 +194,24 @@ class ProduckServices:
         self._usable = dict(pairs)
 
     def holes(self, packages: list[tuple[str, str]]) -> dict[tuple[str, str], list[dict]]:
+        try:
+            return self._holes(packages)
+        except ServiceError as error:
+            left = [p for p in packages if p not in error.known]
+            return error.known | self._directly("OSV", error, lambda: direct.holes(left, self.kind.value))
+
+    def _directly(self, service: str, problem: ServiceError, ask: Callable):
+        """The same question without Produck. If that fails too, what Produck said is the reason to show."""
+        started = time.monotonic()
+        try:
+            answer = ask()
+        except ServiceError:
+            raise problem from None
+        self.around[service] = problem.message
+        self.calls.append({"tool": "direct", "service": service, "route": "", "status": 200, "seconds": round(time.monotonic() - started, 1)})
+        return answer
+
+    def _holes(self, packages: list[tuple[str, str]]) -> dict[tuple[str, str], list[dict]]:
         found: dict[tuple[str, str], list[dict]] = {}
         route = self._routes("holes")[0]
         for attempt in range(1, TRIES + 1):
@@ -196,8 +229,10 @@ class ProduckServices:
                            known={p: found[p] for p in packages if p in found})
 
     def repository(self, owner: str, name: str) -> dict | None:
-        reply = self._first("repository", lambda route: _REPOSITORY % (json.dumps(owner), json.dumps(name), json.dumps(route)))
-        return reply.get("record")
+        try:
+            return self._first("repository", lambda route: _REPOSITORY % (json.dumps(owner), json.dumps(name), json.dumps(route))).get("record")
+        except ServiceError as error:
+            return self._directly("GitHub", error, lambda: direct.repository(owner, name))
 
     def page(self, url: str) -> tuple[int, str]:
         def read() -> list:
@@ -246,14 +281,23 @@ class ProduckServices:
         names = [n for n in dict.fromkeys(names) if _REPOSITORY_NAME.fullmatch(n)][:40]
         if not names:
             return []
-        return self._first("repositories", lambda route: _REPOSITORIES % (json.dumps(names), json.dumps(route)), "found")["found"]
+        try:
+            return self._first("repositories", lambda route: _REPOSITORIES % (json.dumps(names), json.dumps(route)), "found")["found"]
+        except ServiceError as error:
+            return self._directly("GitHub", error, lambda: direct.repositories(names))
 
     # -- plumbing -----------------------------------------------------------------------------
 
     def _routes(self, need: str) -> list[str]:
         with self._lock:
             if self._usable is None:
-                self.connect()
+                if self._down and time.monotonic() - self._down[0] < _GIVE_IT_TIME:
+                    raise self._down[1]
+                try:
+                    self._find_routes()
+                except ServiceError as error:
+                    self._down = time.monotonic(), error
+                    raise
         states = {route: self._usable.get(route, "missing") for route in ROUTES[need]}
         ready = [route for route, state in states.items() if state in ("public", "instant", "ready")]
         if not ready:

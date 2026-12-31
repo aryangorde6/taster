@@ -18,6 +18,10 @@ class LimitReached(ServiceError):
     """No credits left, or a daily limit of our own. The message is ours, so anyone may read it."""
 
 
+class Refused(ServiceError):
+    """Produck doesn't accept the key. Trying again or another way doesn't help; a person has to look at it."""
+
+
 class Services(Protocol):
     def holes(self, packages: list[tuple[str, str]]) -> dict[tuple[str, str], list[dict]]:
         """OSV records for each (name, version) in the selected registry."""
