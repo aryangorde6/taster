@@ -39,7 +39,13 @@ class Row:
     def show(self):
         # The two worst reasons are enough to act on. Taster gives the rest when it looks at the library itself.
         worst = sorted(self.findings, key=lambda f: f.level != BLOCK)
-        notes = [f.text if f.package.lower() == self.name.lower() or f.source != "OSV" else "It brings " + f.text for f in worst]
+        notes = []
+        for finding in worst:
+            text = finding.text
+            if finding.source == "OSV" and finding.package.lower() != self.name.lower():
+                pin, _, issue = text.partition(" ")
+                text = f"It brings {pin}, which {issue}"
+            notes.append(text)
         notes = list(dict.fromkeys(notes))
         if len(notes) > 2:
             notes[2:] = [f"{len(notes) - 2} more concern{'s' if len(notes) > 3 else ''}"]
