@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import json
+import shlex
 import time
 from dataclasses import dataclass, field
 
-from . import checks, inventory, requirements
+from . import checks, guard_npm, inventory, requirements
 from .agent import Event, Taster
 from .checks import BLOCK, NOTE, Finding
 from .kinds import JAVASCRIPT
@@ -18,6 +19,7 @@ from .trial import TrialError
 @dataclass
 class Row:
     name: str
+    folder: str = ""
     findings: list[Finding] = field(default_factory=list)
     missing: list[str] = field(default_factory=list)
     fix: str = ""
@@ -37,17 +39,19 @@ class Row:
     def show(self):
         # The two worst reasons are enough to act on. Taster gives the rest when it looks at the library itself.
         worst = sorted(self.findings, key=lambda f: f.level != BLOCK)
-        notes = [f.text if f.package == self.name or f.source != "OSV" else "brings " + f.text for f in worst]
+        notes = [f.text if f.package.lower() == self.name.lower() or f.source != "OSV" else "It brings " + f.text for f in worst]
         notes = list(dict.fromkeys(notes))
         if len(notes) > 2:
             notes[2:] = [f"{len(notes) - 2} more concern{'s' if len(notes) > 3 else ''}"]
         notes += self.missing
         label = "should go" if self.blocked else "needs a look"
-        result = f"  {self.name} ({label})  " + ". ".join(dict.fromkeys(notes))
+        where = f" in {self.folder}" if self.folder else ""
+        option = " --project " + shlex.quote(self.folder) if self.folder else ""
+        result = f"  {self.name}{where} ({label})  " + ". ".join(dict.fromkeys(notes))
         if self.fix:
-            result += f"\n    Try {self.fix}: taster add {self.name}"
+            result += f"\n    Try {self.fix}: taster add {self.name}{option}"
         elif self.findings and not self.missing:
-            result += f"\n    To replace it: taster replace {self.name}"
+            result += f"\n    To replace it: taster replace {self.name}{option}"
         return result
 
 
@@ -90,24 +94,58 @@ def _health(row, main, machine, services, records):
                 row.findings += [f for f in findings if f.level != NOTE]
                 if any("doesn't say when" in f.text for f in findings):
                     row.missing.append("last change unknown")
-        except ServiceError:
+        except (ServiceError, TypeError, AttributeError):
             row.missing.append("GitHub gave no answer")
     return main
 
 
-def _inspect(names, trees, machine, services, say):
+def _trees(project, names, members, installed, machine):
+    """Keep nested versions separate, but check a hoisted library just once."""
+    if project.kind is not JAVASCRIPT:
+        return {(name, ""): installed.tree(name, project.kind) for name in names.values()}
+    locked = machine.before["packages"]
+    folders = {"": package_json(project.manifest_text().encode())}
+    for path in members:
+        if not path.resolve().is_relative_to(project.root):
+            raise TrialError("a workspace points outside the project")
+        folder = path.parent.relative_to(project.root).as_posix()
+        data = package_json(path.read_bytes())
+        if any(data.get(k, {}) != locked.get(folder, {}).get(k, {}) for k in inventory._SECTIONS):
+            raise TrialError(f"the lock and {folder}/package.json list different requirements")
+        folders[folder] = data
+    trees, seen = {}, set()
+    for folder, data in folders.items():
+        for section in inventory._SECTIONS:
+            for name in data.get(section, {}):
+                if JAVASCRIPT.library(name)[1] != name:
+                    raise TrialError("invalid workspace dependency name")
+                top = "node_modules/" + name
+                local = folder + "/" + top
+                path = local if local in locked else top
+                info = locked.get(path, {})
+                if info.get("link") and info.get("resolved") in folders:
+                    continue
+                if path in seen:
+                    continue
+                seen.add(path)
+                trees[name, folder] = installed.at(path)
+    return trees
+
+
+def _inspect(trees, machine, services, say):
     start = time.monotonic()
     pins = list(dict.fromkeys((p.name, p.version) for tree in trees.values() for p in tree))
     try:
         answers = services.holes(pins) if pins else {}
     except ServiceError as error:
         answers = error.known
-    say(Event(f"Look up {len(pins)} releases with OSV", all(k in answers for k in pins), time.monotonic() - start))
+    valid = {k: value for k, value in (answers or {}).items() if isinstance(value, list)
+             and all(isinstance(v, dict) and isinstance(v.get("id"), str) and v["id"].strip() for v in value)}
+    say(Event(f"Look up {len(pins)} releases with OSV", all(k in valid for k in pins), time.monotonic() - start))
     rows, records = [], {}
-    for i, name in enumerate(names.values(), 1):
+    for i, ((name, folder), tree) in enumerate(trees.items(), 1):
         start = time.monotonic()
-        tree = trees[name]
-        row = Row(name)
+        row = Row(name, folder)
         rows.append(row)
         if not tree or machine.kind.key(tree[0].name) != machine.kind.key(name):
             row.missing.append("couldn't identify the installed version")
@@ -116,18 +154,21 @@ def _inspect(names, trees, machine, services, say):
         known = {}
         for p in tree:
             k = (p.name, p.version)
-            if isinstance(answers.get(k), list) and all(isinstance(v, dict) and isinstance(v.get("id"), str) for v in answers[k]):
+            if k in valid:
                 known[k] = p
             else:
                 row.missing.append(f"OSV gave no answer for {p.pin}")
-        row.findings += checks.holes(list(known.values()), answers)
+        try:
+            row.findings += checks.holes(list(known.values()), valid)
+        except (KeyError, TypeError, ValueError, AttributeError):
+            row.missing.append("OSV sent an unreadable record")
         issues = [f for f in row.findings if f.source in ("OSV", "npm", "PyPI")]
         if issues:
             try:
                 row.fix = inventory.newer(machine, main, issues)
             except (TrialError, ValueError):
                 row.missing.append(f"couldn't check the latest release of {name}")
-        say(Event(f"Check direct libraries ({i}/{len(names)})", not row.missing, time.monotonic() - start))
+        say(Event(f"Check direct libraries ({i}/{len(trees)})", not row.missing, time.monotonic() - start))
     return rows
 
 
@@ -136,7 +177,8 @@ def run(project: Project, services, say=lambda event: None):
     lists = requirements.read(project)
     names = lists.names
     warnings = ["Check incomplete: " + warning for warning in lists.problems]
-    if not names:
+    members = guard_npm.members(project.root) if project.kind is JAVASCRIPT else []
+    if not names and not members:
         return (2, "\n".join(warnings)) if warnings else (0, "No direct libraries listed")
     project = lists.prepare(project, set(names))
     try:
@@ -146,9 +188,9 @@ def run(project: Project, services, say=lambda event: None):
         with taster.machine() as machine:
             machine.load(project)
             installed = _packages(project, machine)
-            trees = {n: installed.tree(n, project.kind) for n in names.values()}
+            trees = _trees(project, names, members, installed, machine)
             say(Event("Find the installed versions", True, time.monotonic() - start))
-            rows = _inspect(names, trees, machine, taster.services, say)
+            rows = _inspect(trees, machine, taster.services, say)
     except (TrialError, ServiceError, ValueError) as error:
         return 2, "\n".join([*warnings, f"Check incomplete: {error}"])
     bad = sum(row.blocked for row in rows)

@@ -1,4 +1,12 @@
-from taster import cli
+import json
+
+import pytest
+
+from taster import agent, cli, requirements
+from taster.kinds import PYTHON
+from taster.project import Project
+from taster.trial import Step
+from test_agent import FakeServices, hole
 from test_check import project
 
 
@@ -7,17 +15,6 @@ def test_progress_keeps_the_summary_on_stdout(project, capsys):
     out, err = capsys.readouterr()
     assert len(out.splitlines()) == 1
     assert "installed versions" in err and "OSV" in err and "(3/3)" in err
-
-
-import json
-
-import pytest
-
-from taster import agent, requirements
-from taster.kinds import PYTHON
-from taster.project import Project
-from taster.trial import Step
-from test_agent import FakeServices, hole
 
 
 @pytest.mark.parametrize("editable", ["-e .", "-e .[dev]", "--editable=.[dev]"])
@@ -121,3 +118,39 @@ def test_replace_editable_and_included_lists(tmp_path, monkeypatch):
     assert cli.main(argv) == 0
     assert git(root, "show", "taster/replace-old:requirements.txt") == "-e .[dev]\nnew>=1.0\n-r more.txt"
     assert git(root, "show", "taster/replace-old:more.txt") == "new>=1.0 # keep"
+
+
+def test_workspace_nested_and_hoisted(project, tmp_path, capsys):
+    data = {"workspaces": ["packages/*"]}
+    (tmp_path / "package.json").write_text(json.dumps(data))
+    project.packages[""] = data
+    for name in ["shop", "tools"]:
+        path = tmp_path / "packages" / name
+        path.mkdir(parents=True)
+        member = {"name": name, "dependencies": {"safe": "*", "shared": "*"}, "devDependencies": {"safe": "*"}}
+        if name == "shop":
+            member["dependencies"]["tools"] = "*"
+        (path / "package.json").write_text(json.dumps(member))
+        project.packages["packages/" + name] = member
+        project.packages["node_modules/" + name] = {"link": True, "resolved": "packages/" + name}
+    project.packages["packages/shop/node_modules/shared"] = {"version": "1.0.0"}
+    project.path.write_text(json.dumps({"packages": project.packages}))
+    project.services.known = {("shared", "1.0.0"): [hole("GHSA-1", "CRITICAL", name="shared")]}
+    assert cli.main(project.argv) == 1
+    assert sorted(project.views) == ["safe@5.0.0", "shared@1.0.0", "shared@2.0.0"]
+    out = capsys.readouterr().out
+    assert "shared in packages/shop" in out and "taster replace shared --project packages/shop" in out
+    assert "packages/tools" not in out
+
+
+@pytest.mark.parametrize("reply", [None, {}, {("request", "2.88.2"): [{"id": ""}]}])
+def test_missing_batch_is_incomplete(project, capsys, reply):
+    project.services.holes = lambda _: reply
+    assert cli.main(project.argv) == 2
+    assert "3 incomplete" in capsys.readouterr().out
+
+
+def test_missing_github_date(project, capsys):
+    project.services.repo = {"pushed_at": None}
+    assert cli.main(project.argv) == 2
+    assert "last change unknown" in capsys.readouterr().out

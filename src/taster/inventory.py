@@ -102,6 +102,9 @@ class Inventory:
 
     def tree(self, name: str, kind) -> list[Package]:
         path = "node_modules/" + name if kind is JAVASCRIPT else kind.key(name)
+        return self.at(path)
+
+    def at(self, path: str) -> list[Package]:
         todo, found = [path], {}
         while todo:
             current = todo.pop()
