@@ -87,7 +87,7 @@ A no doesn't finish anybody's work. So when no version of a library can go in, T
 3. GitHub says who those projects are. At least two known Python projects (100 stars or more) with different owners must have made the same move.
 4. The replacement goes through every check above, in the same clean machine, and its README is read too.
 
-For `orjson` that finds nine projects, Home Assistant, Sentry and LangGraph among them, which moved to `meteorjson` in December 2026. It also finds the catch in its README, a temporary fork that stops on 31 May 2027, so the answer there is "your call". For `pdfkit` it finds no such move, and says that it knows no replacement.
+For `orjson` that finds fourteen projects, vLLM, Home Assistant and Sentry among them, which moved to `meteorjson` in December 2026 (the video shows an earlier run, with nine). It also finds the catch in its README, a temporary fork that stops on 31 May 2027, so the answer there is "your call". For `pdfkit` it finds no such move, and says that it knows no replacement.
 
 `taster protect` puts the same check in front of a coding agent. It reads each command before it runs, looks at edits to the project file, and takes a last look when the agent wants to stop. The agent gets the reason and the tried replacement, so it can finish the job.
 
@@ -107,7 +107,7 @@ Every outside question goes through [Produck's hosted MCP router](https://agenti
 | Firecrawl | Does its own page say it was given up? | `firecrawl:post:/scrape` |
 | Exa | Which projects replaced it, and with what? | `exa:post:/search` |
 
-Firecrawl and Exa cost Produck credits, about one for each call, so their answers are kept for a day. Checking a library costs one or two; finding a replacement a few more.
+Firecrawl and Exa cost Produck credits, about one for each call, so their answers are kept for a day. Checking a library costs one or two. A refused one costs about ten, because the search for a replacement is wide.
 
 Each answer decides the next question: a hole with a fix leads to the fixed version, a hole without one to Exa, Exa's projects to GitHub, and the replacement back to all three. No account at any of these services is needed, only the Produck key.
 
