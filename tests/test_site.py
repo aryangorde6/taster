@@ -3,6 +3,9 @@
 import http.client
 import importlib.util
 import json
+import shutil
+import subprocess
+import sys
 import threading
 import time
 from datetime import datetime, timezone
@@ -384,3 +387,18 @@ def test_a_link_preview_gets_the_headers_and_starts_no_check(app):
         with conn.getresponse() as response:
             assert response.status == status and not response.read()
     assert not app[1].calls
+
+
+def test_the_page_starts_with_only_the_files_its_image_gets(tmp_path):
+    root = Path(site.__file__).resolve().parents[1]
+    allowed = (root / "site/Dockerfile.dockerignore").read_text().splitlines()
+    for line in (root / "site/Dockerfile").read_text().splitlines():
+        if line.startswith("COPY "):
+            *sources, target = line.split()[1:]
+            for source in sources:
+                assert f"!{source}{'*' if source.endswith('/') else ''}" in allowed  # Docker leaves out everything else
+                to = tmp_path / target
+                to.mkdir(parents=True, exist_ok=True)
+                shutil.copytree(root / source, to, dirs_exist_ok=True) if source.endswith("/") else shutil.copy(root / source, to)
+    done = subprocess.run([sys.executable, "-I", "-c", "import runpy; runpy.run_path('site/server.py')"], cwd=tmp_path, capture_output=True, text=True)
+    assert done.returncode == 0, done.stderr

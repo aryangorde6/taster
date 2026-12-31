@@ -8,6 +8,7 @@
 !src/taster/router.py
 !src/taster/trial.py
 !src/taster/project.py
+!src/taster/versions.py
 !site/server.py
 !site/index.html
 !site/style.css
