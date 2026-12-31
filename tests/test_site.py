@@ -402,3 +402,38 @@ def test_the_page_starts_with_only_the_files_its_image_gets(tmp_path):
                 shutil.copytree(root / source, to, dirs_exist_ok=True) if source.endswith("/") else shutil.copy(root / source, to)
     done = subprocess.run([sys.executable, "-I", "-c", "import runpy; runpy.run_path('site/server.py')"], cwd=tmp_path, capture_output=True, text=True)
     assert done.returncode == 0, done.stderr
+
+
+def test_a_failure_is_not_remembered_for_an_hour(app, monkeypatch):
+    clock, real = [0.0], time.monotonic
+    monkeypatch.setattr(site.time, "monotonic", lambda: real() + clock[0])
+    working = site.connect
+
+    def down(deadline):
+        raise ServiceError("Produck", "answered 504")
+
+    monkeypatch.setattr(site, "connect", down)
+    assert "couldn't connect" in stream(app, "lib")[1]["headline"]
+    monkeypatch.setattr(site, "connect", working)
+    assert stream(app, "lib")[1]["verdict"] == "ask"  # a second click right away doesn't ask everything again
+    clock[0] = site.AGAIN + 1
+    assert stream(app, "lib")[1]["verdict"] == "no known problem"
+    clock[0] = site.HOUR - 60
+    stream(app, "lib")
+    assert len(app[1].calls) == 1  # a full answer is still kept
+
+
+def test_a_search_that_breaks_off_says_so_and_is_tried_again(app, monkeypatch):
+    app[1].records = [{"id": "GHSA-x", "database_specific": {"severity": "HIGH"}, "summary": "bad",
+                       "affected": [{"package": {"name": "lib", "ecosystem": "PyPI"}, "ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "0"}, {"fixed": "3.0"}]}]}]}]
+    good = site.metadata
+
+    def metadata(name, version):
+        if version == "1.0":
+            return good(name, version)
+        raise OSError(SECRET)
+
+    monkeypatch.setattr(site, "metadata", metadata)
+    steps, answer = stream(app, "lib==1.0")
+    assert answer["verdict"] == "refuse" and answer["instead"] is None
+    assert not steps[-1]["ok"] and "stopped before it was done" in steps[-1]["findings"][0]["text"]

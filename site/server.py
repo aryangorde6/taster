@@ -29,6 +29,7 @@ from taster.trial import Package, key
 from taster.versions import order
 
 HOUR = 3600
+AGAIN = 10  # seconds. An answer with a part missing is kept only this long, so that the next try asks again
 PER_VISITOR, TOTAL, CONCURRENT = 10, 60, 4
 DEADLINE, SOCKET_TIMEOUT = 20, 7
 REPLACEMENT_DEADLINE = 40  # more time, but only after the answer itself is on the screen
@@ -249,7 +250,8 @@ def lookup(name, version, pool):
         try:
             result["instead"] = yield from better(package, steps, services, start + REPLACEMENT_DEADLINE, pool)
         except Exception:
-            pass  # the refusal stands; only the suggestion is missing
+            # The refusal stands; only the suggestion is missing.
+            yield failed("Exa", time.monotonic(), "https://github.com", "The search for a replacement stopped before it was done.")
     yield result
 
 
@@ -323,10 +325,13 @@ class Run:
         self.changed = threading.Condition()
         self.events = []
         self.finished = None
+        self.keep = HOUR
 
     def publish(self, event):
         with self.changed:
             self.events.append(event)
+            if event["type"] == "step" and not event["ok"]:
+                self.keep = AGAIN
             if event["type"] == "answer":
                 self.finished = time.monotonic()
             self.changed.notify_all()
@@ -336,6 +341,7 @@ class Run:
             for event in lookup(*request, pool):
                 self.publish(event)
         except Exception:
+            self.keep = AGAIN
             self.publish(answer(*request, [failed("Taster", time.monotonic(), "")]))
 
     def __iter__(self):
@@ -381,10 +387,10 @@ class Server(ThreadingHTTPServer):
 
     def acquire(self, visitor, request):
         with self.lock:
-            cutoff = time.monotonic() - HOUR
-            while self.starts and self.starts[0][0] <= cutoff:
+            now = time.monotonic()
+            while self.starts and self.starts[0][0] <= now - HOUR:
                 self.starts.popleft()
-            self.runs = {k: r for k, r in self.runs.items() if r.finished is None or r.finished > cutoff}
+            self.runs = {k: r for k, r in self.runs.items() if r.finished is None or r.finished > now - r.keep}
             if request in self.runs:
                 return self.runs[request]
             if len(self.starts) >= TOTAL or sum(v == visitor for _, v in self.starts) >= PER_VISITOR:
