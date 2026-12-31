@@ -122,8 +122,9 @@ def _show(report: Report, where: str) -> str:
         mark = _paint(_MARK.get(finding.level, "+"), _COLOUR.get(finding.level, "32"))
         lines.append(f"  {mark} {_clean(finding.text)}  [{finding.source}]")
     lines += _show_another(report)
-    if report.calls:
-        lines += ["", "  Through Produck: " + ", ".join(f"{c['service']} {c['route'].split(':', 1)[-1]} ({c['status']})" for c in report.calls)]
+    through = [c for c in report.calls if c["tool"] != "direct"]
+    if through:
+        lines += ["", "  Through Produck: " + ", ".join(f"{c['service']} {c['route'].split(':', 1)[-1]} ({c['status']})" for c in through)]
     if where:
         lines += ["", f"  Handed over: {where}"]
     elif report.verdict == ADD:

@@ -226,8 +226,10 @@ def test_r23_large_wrapped_readme_keeps_decodable_prefix(monkeypatch):
 def test_r24_null_route_result_is_a_service_error():
     fake = FakeRouter()
     fake.search = lambda code: {"result": None}
+    produck = ProduckServices(fake)
+    produck.connect()  # no Python error, and the run goes on: OSV and GitHub have a second way
     with pytest.raises(ServiceError):
-        ProduckServices(fake).connect()
+        produck.page("https://pypi.org/project/lib/")
 
 
 def test_r25_empty_tool_result_is_a_service_error(monkeypatch):

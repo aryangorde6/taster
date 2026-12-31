@@ -20,7 +20,7 @@ ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT.parent / "src"))
 
 from taster import checks, instead
-from taster.agent import own_words
+from taster.agent import asked_directly, own_words
 from taster.checks import ASK, BLOCK, NOTE, Finding
 from taster.produck import ProduckServices
 from taster.router import Router
@@ -32,6 +32,7 @@ HOUR = 3600
 AGAIN = 10  # seconds. An answer with a part missing is kept only this long, so that the next try asks again
 PER_VISITOR, TOTAL, CONCURRENT = 10, 60, 4
 DEADLINE, SOCKET_TIMEOUT = 20, 7
+PRODUCK_FIRST = 7  # seconds for Produck to answer at all. After that OSV and GitHub are asked directly
 REPLACEMENT_DEADLINE = 40  # more time, but only after the answer itself is on the screen
 MAX_METADATA = 12_000_000
 NAME = re.compile(r"[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?", re.I | re.ASCII)
@@ -138,8 +139,10 @@ class CarefulServices(ProduckServices):
 
 
 def connect(deadline: float) -> ProduckServices:
+    until = min(deadline, time.monotonic() + PRODUCK_FIRST)
+
     def wait(delay):
-        if time.monotonic() + delay >= deadline:
+        if time.monotonic() + delay >= until:
             raise ServiceError("Produck", "Out of time")
         time.sleep(delay)
 
@@ -149,10 +152,17 @@ def connect(deadline: float) -> ProduckServices:
     router.timeout, router.wait = SOCKET_TIMEOUT, wait
     services = CarefulServices(router, wait=wait, keep=Path(tempfile.gettempdir()) / "taster-pages")
     services.connect()
+    until = deadline
     return services
 
 
 def findings(source, package, services, page, closely):
+    found = answers(source, package, services, page, closely)
+    said = getattr(services, "around", {}).get(source)
+    return found + [asked_directly(source, "it gave no answer")] if said else found
+
+
+def answers(source, package, services, page, closely):
     if source == "OSV":
         pins = [(package.name, package.version)]
         records = services.holes(pins)

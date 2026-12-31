@@ -9,6 +9,7 @@
 !src/taster/trial.py
 !src/taster/project.py
 !src/taster/versions.py
+!src/taster/direct.py
 !site/server.py
 !site/index.html
 !site/style.css
