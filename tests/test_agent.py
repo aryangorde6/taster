@@ -234,3 +234,24 @@ def test_without_firecrawl_pypi_itself_says_whether_a_name_exists(small_project,
     machine.listed = listed
     report, _ = run(small_project, machine, FakeServices(down=("Firecrawl", "Exa")))
     assert report.verdict == verdict and ("no library called" in report.headline) == (listed is False)
+
+
+@pytest.mark.parametrize("text, asks", [
+    ("Python 3.8 is no longer supported.", False), ("Note: versions below 2 are no longer maintained. Use 3.", False),
+    ("Version 1.x is no longer maintained.", False), ("Version 3.x is no longer maintained.", True),
+    ("Lib is no longer maintained.", True), ("Since 2024 this package has been deprecated.", True),
+    ("Python 3.8 is no longer supported. This project is no longer maintained.", True),
+])
+def test_a_page_about_older_versions_is_not_a_page_about_the_end(text, asks):
+    assert (checks.page(Package("lib", "3.1"), "u", text)[0].level == checks.ASK) is asks
+
+
+@pytest.mark.parametrize("output, words", [
+    ("ERROR: Could not find a version that satisfies the requirement lib==9 (from versions: 1.0, 2.0)", "no ready-built release that fits lib==9"),
+    ("ERROR: Cannot install a and b because these package versions have conflicting dependencies.", "doesn't fit together"),
+])
+def test_why_pip_finds_nothing(small_project, output, words):
+    machine = FakeMachine()
+    machine.resolve = lambda *_: ([], Step(False, 0.1, output))
+    report, _ = run(small_project, machine, want="lib==9")
+    assert report.verdict == ASK_PERSON and words in report.headline and not report.dead_end

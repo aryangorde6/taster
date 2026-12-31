@@ -11,12 +11,20 @@ from dataclasses import asdict, dataclass, field, replace
 from . import checks, instead
 from .checks import ASK, BLOCK, NOTE, Finding
 from .project import Project
-from .services import ServiceError, Services
-from .trial import CleanMachine, Package, key
+from .services import LimitReached, ServiceError, Services
+from .trial import CleanMachine, Package, Step, key
 
 ADD, REFUSE, ASK_PERSON = "add", "refuse", "ask"
 MAX_TRIES = 3
 _WANT = re.compile(r"^([A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?)(\[[A-Za-z0-9,._ -]+\])?((?:\s*(?:[<>=!~]=|[<>])\s*[A-Za-z0-9.*+!_-]+\s*,?)*)$")
+
+
+def library(want: str) -> re.Match:
+    """Split "name[extra]>=1" into its three parts, or say that it isn't one."""
+    parsed = _WANT.match(want.strip())
+    if not parsed:
+        raise ValueError(f"{want.strip()!r} isn't a library name with an optional version")
+    return parsed
 
 
 @dataclass
@@ -67,10 +75,7 @@ class Taster:
 
     def consider(self, want: str) -> Report:
         want = want.strip()
-        report = Report(want, self.project.root.name)
-        parsed = _WANT.match(want)
-        if not parsed:
-            raise ValueError(f"{want!r} isn't a library name with an optional version")
+        report, parsed = Report(want, self.project.root.name), library(want)
         report.calls = getattr(self.services, "calls", report.calls)
         with self.machine() as machine:
             machine.load(self.project)
@@ -87,15 +92,17 @@ class Taster:
 
     def _look(self, report: Report, machine: CleanMachine, before, want: str, closely: bool = False) -> Report:
         """Check one library and, if nothing speaks against it, try it. `closely` is for one Taster suggests itself."""
-        parsed = _WANT.match(want)
+        parsed = library(want)
         name, extras = parsed[1], parsed[2] or ""
         asked, floors = want, {}
         for _ in range(MAX_TRIES):
             packages, step = self._time(report, f"Work out what {asked} brings", lambda: machine.resolve(asked, *floors.values()))
             if not step.ok:
-                return self._not_found(report, name, step.tail(4), machine)
+                return self._not_found(report, name, step, machine)
             report.packages = packages
             main = next((p for p in packages if key(p.name) == key(name)), None)
+            if main is None and packages:
+                return self._only_extras(report, name, packages)
             if main is None:
                 return _end(report, ASK_PERSON, f"{name} is already in the project",
                             Finding(NOTE, "Clean machine", "pip has nothing to install for this request"))
@@ -119,8 +126,13 @@ class Taster:
 
         known = before.failed if not before.ok and before.passed else frozenset()  # these fail without the library too
         if not before.ok and not known:  # the three services had nothing against it, but a trial would show nothing
-            return _end(report, ASK_PERSON, "The project's own tests fail before the library goes in, so a new failure couldn't be seen",
-                        Finding(ASK, "Clean machine", before.tail(6)))
+            if before.timed_out:
+                why = "The project's own tests don't finish in time, even without the library"
+            elif "no tests ran" in before.output:
+                why = "No tests ran in this project, so nothing would show whether the library fits. Name another test command with --test"
+            else:
+                why = "The project's own tests fail before the library goes in, so a new failure couldn't be seen"
+            return _end(report, ASK_PERSON, why, Finding(ASK, "Clean machine", before.tail(6) or why))
         report.tried = True
         step = self._time(report, f"Install {main.pin} with the network off", lambda: machine.install(packages))
         if not step.ok:
@@ -130,16 +142,32 @@ class Taster:
         after = self._time(report, "Run the project's tests again", lambda: machine.test(self.project.test))
         report.tests_after = after.passed
         report.failing_anyway = len(known)
-        if known and after.failed <= known and (after.ok or after.failed):
+        if after.timed_out:
+            report.findings.append(Finding(ASK, "Clean machine", f"The project's tests didn't finish in time with {main.pin} in place. Without it they took {before.seconds:.0f} seconds"))
+        elif known and after.failed <= known and (after.ok or after.failed):
             report.findings.append(Finding(NOTE, "Clean machine", f"{len(known)} of the project's tests already fail on a clean machine without it, and no others fail with it"))
         elif not after.ok:
             new = sorted(after.failed - known)
             text = f"{new[0]} passed before and fails now" if known and new else f"The project's tests fail with {main.pin} in place: {after.tail(4)}"
             report.findings.append(Finding(ASK if known else BLOCK, "Clean machine", text))
-        if after.passed != before.passed and after.ok or known and (after.passed or 0) < before.passed:
+        if not after.timed_out and (after.ok or known) and (after.passed or 0) < (before.passed or 0):
             report.findings.append(Finding(ASK, "Clean machine", f"{before.passed} tests passed before, {after.passed} after"))
-        report.requirement = f"{name}{extras}>={main.version}" if not parsed[3] or report.skipped else re.sub(r"\s+", "", want)
+        report.requirement = f"{name}{extras}>={main.version}" if not parsed[3] or asked != want else re.sub(r"\s+", "", want)
+        if floors:  # one new line wouldn't bring the same packages again
+            report.findings.append(Finding(ASK, "Clean machine", f"It was tried together with {', '.join(floors.values())}, because it brings an older one with a security hole by itself. Both lines have to go in"))
         return self._decide(report, main)
+
+    def _only_extras(self, report: Report, name: str, packages: list[Package]) -> Report:
+        """The library is there already, and only what its extra brings is new."""
+        new = ", ".join(p.pin for p in packages)
+        report.findings = self._ask(report, "OSV", f"Look up {new} for known holes", lambda: checks.holes(packages, self._holes(packages)))
+        worst = next((f for f in report.findings if f.level == BLOCK), None)
+        if worst:
+            return _end(report, REFUSE, worst.text)
+        return _end(report, ASK_PERSON, f"{name} is already in the project. This would add {new}, which Taster looked up but didn't try")
+
+    def _holes(self, packages: list[Package]) -> dict:
+        return self.services.holes([(p.name, p.version) for p in packages])
 
     def _find_another(self, report: Report, machine: CleanMachine, before, name: str) -> None:
         """Other projects had the same problem. Find what they moved to, and try that in this project."""
@@ -180,7 +208,7 @@ class Taster:
         repo = checks.github_repository(main)
 
         def holes() -> list[Finding]:
-            found = checks.holes(packages, self.services.holes([(p.name, p.version) for p in packages]))
+            found = checks.holes(packages, self._holes(packages))
             what = f"{main.pin} has" if len(packages) == 1 else f"None of the {len(packages)} packages it brings has"
             return found or [Finding(NOTE, "OSV", f"{what} {'no' if len(packages) == 1 else 'a'} known security hole", "https://osv.dev")]
 
@@ -200,7 +228,7 @@ class Taster:
                 "Firecrawl": (f"Read {main.name}'s own page", docs)}
         with ThreadPoolExecutor(len(jobs)) as pool:
             running = {source: pool.submit(self._ask, report, source, what, job) for source, (what, job) in jobs.items()}
-            return [finding for future in running.values() for finding in future.result()]
+            return checks.withdrawn(main) + [finding for future in running.values() for finding in future.result()]
 
     def _ask(self, report: Report, source: str, what: str, job: Callable[[], list[Finding]]) -> list[Finding]:
         started = time.monotonic()
@@ -210,12 +238,25 @@ class Taster:
             detail, ok = error.message, False
             tries = "1 try" if error.attempts == 1 else f"{error.attempts} tries"
             found = [Finding(ASK, source, f"{source} gave no answer after {tries}, so this part isn't known: {error.message}")]
+            answered = [p for p in report.packages if (p.name, p.version) in error.known]
+            found = checks.holes(answered, error.known) + found  # a hole that is known counts, whatever else is missing
         self._event(report, Event(f"{what} ({source})", ok, time.monotonic() - started, detail))
         return found
 
-    def _not_found(self, report: Report, name: str, output: str, machine: CleanMachine) -> Report:
-        """pip found nothing it may install. Either the name doesn't exist, or it comes only as source code."""
-        url = f"https://pypi.org/project/{name}/"
+    def _not_found(self, report: Report, name: str, step: Step, machine: CleanMachine) -> Report:
+        """pip found nothing it may install: the name or the version doesn't exist, or it comes only as source code."""
+        url, output = f"https://pypi.org/project/{name}/", step.tail(4)
+        others = re.search(r"\(from versions: (?!none)([^)]+)\)", step.output)
+        why = ""
+        if step.timed_out:
+            why = f"pip didn't finish working out what {name} brings"
+        elif others:
+            last = ", ".join(others[1].split(", ")[-3:])
+            why = f"pip finds no ready-built release that fits {report.want}. The last ones it finds are {last}"
+        elif "conflicting dependencies" in step.output or "ResolutionImpossible" in step.output:
+            why = f"What {name} needs doesn't fit together: pip finds no set of versions that works"
+        if why:
+            return _end(report, ASK_PERSON, why, Finding(ASK, "Clean machine", step.tail(1) or why, url))
         try:
             status, source = self.services.page(url)[0], "Firecrawl"
         except ServiceError:
@@ -258,7 +299,7 @@ class Taster:
 def own_words(services: Services, package: Package, page: str, closely: bool = False) -> list[Finding]:
     """What a library's own page says about its future. Looking closely, also its README on GitHub, where a warning often is."""
     repo = checks.github_repository(package)
-    sources = [(page, "PyPI", lambda: package.description)]
+    sources, limit = [(page, "PyPI", lambda: package.description)], ""
     if closely and repo:
         sources.append((f"https://github.com/{'/'.join(repo)}", "GitHub", lambda: services.readme(*repo)))
     for link, second, other_way in sources:
@@ -267,13 +308,16 @@ def own_words(services: Services, package: Package, page: str, closely: bool = F
             status, text = services.page(link)
             if status >= 400 or not text.strip():
                 raise ServiceError("Firecrawl", f"{link} answered {status}")
-        except ServiceError:
+        except ServiceError as error:
             source, text = second, other_way()  # the same words from another place
             if not text.strip():
                 raise
+            limit = limit or (error.message if isinstance(error, LimitReached) else "")
         found = [replace(f, source=source) for f in checks.page(package, link, text)]
         if found[0].level != NOTE:
             break
+    if limit:
+        found.append(Finding(NOTE, found[0].source, f"Read from {found[0].source}, not through Firecrawl: {limit}", found[0].link, package.name))
     return found
 
 
@@ -293,6 +337,8 @@ def _behaviour(probe, main: Package) -> list[Finding]:
             found.append(Finding(ASK, "Clean machine", f"Just importing it started a program ({item['detail']}), from {item['by']}"))
     for module, error in probe.errors.items():
         found.append(Finding(ASK, "Clean machine", f"`import {module}` fails: {error}"))
+    if not probe.modules:
+        found.append(Finding(ASK, "Clean machine", f"There is nothing in {main.name} that Taster can import, so how it behaves isn't known"))
     if not found:
         found.append(Finding(NOTE, "Clean machine", f"Importing {main.name} opened no key files, used no network and started no programs"))
     return found

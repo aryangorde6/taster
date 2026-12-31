@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import random
@@ -17,6 +18,7 @@ ADDRESS = "https://agentic.tryproduck.com/mcp"
 TRIES = 3
 _AGAIN = {408, 429, 500, 502, 503, 504}
 _MAX_REPLY = 20_000_000
+_LONGEST_WAIT = 60  # seconds a service may ask us to wait; for longer, a person can try again later
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -58,7 +60,10 @@ class Router:
         self._start()
         self.calls += 1
         result = self._ask("tools/call", {"name": name, "arguments": {"code": code}})
-        text = "\n".join(part.get("text", "") for part in result.get("content", []) if part.get("type") == "text")
+        if not isinstance(result, dict):
+            raise ServiceError("Produck", "sent an empty answer")
+        parts = [part for part in result.get("content") or [] if isinstance(part, dict)]
+        text = "\n".join(str(part.get("text", "")) for part in parts if part.get("type") == "text")
         if result.get("isError"):
             try:
                 reply = json.loads(text)
@@ -115,8 +120,11 @@ class Router:
                 if error.code not in _AGAIN:
                     raise ServiceError("Produck", problem, attempts=attempt) from None
                 asked = error.headers.get("Retry-After", "")
-                pause = min(float(asked), 20) if asked.isdigit() else pause
-            except (OSError, ValueError) as error:  # timeouts, dropped connections, unreadable answers
+                if asked.isdigit():
+                    if int(asked) > _LONGEST_WAIT:
+                        raise ServiceError("Produck", f"{problem} and asks to wait {asked} seconds", attempts=attempt) from None
+                    pause = max(pause, int(asked))
+            except (OSError, ValueError, http.client.HTTPException) as error:  # timeouts, dropped connections, unreadable answers
                 problem = self._hide(str(getattr(error, "reason", error)) or type(error).__name__)
             if attempt < TRIES:
                 self.wait(pause)
@@ -131,9 +139,13 @@ def _read(text: str, wanted: int | None) -> dict | None:
     if wanted is None:
         return None
     if text.lstrip().startswith("{"):
-        return json.loads(text)
+        message = json.loads(text)
+        if message.get("id") == wanted or message.get("id") is None and "error" in message:
+            return message
+        raise ValueError("an answer to another question")
     for event in text.replace("\r\n", "\n").split("\n\n"):
         data = "\n".join(line[5:].lstrip() for line in event.split("\n") if line.startswith("data:"))
-        if data and (message := json.loads(data)).get("id") == wanted:
+        message = json.loads(data) if data else None
+        if isinstance(message, dict) and message.get("id") == wanted:
             return message
     raise ValueError("no answer in the event stream")

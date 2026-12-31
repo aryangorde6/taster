@@ -50,7 +50,9 @@ class Step:
     @property
     def failed(self) -> frozenset[str]:
         """The names of the tests that failed, as pytest lists them at the end."""
-        return frozenset(re.findall(r"(?m)^(?:FAILED|ERROR) (\S+)", self.output))
+        summary = self.output.rpartition("short test summary info")[2]
+        # A name may have spaces in it: test_city[New York]. What went wrong comes after " - ".
+        return frozenset(re.findall(r"(?m)^(?:FAILED|ERROR) (\S.*?(?:\[.*?\])?)(?= - |$)", summary))
 
     @property
     def passed(self) -> int | None:
@@ -68,6 +70,7 @@ class Package:
     replaces: str = ""  # the version the project had before, if any
     links: tuple[str, ...] = ()  # the web addresses its own metadata gives
     description: str = field(default="", repr=False, compare=False)  # the text of its page on PyPI, as pip gets it
+    yanked: bool = False  # its makers took this release back
 
     @property
     def pin(self) -> str:
@@ -150,7 +153,8 @@ class CleanMachine:
             meta = item["metadata"]
             links = [u.split(",", 1)[-1].strip() for u in meta.get("project_url", [])] + [meta.get("home_page") or ""]
             links = tuple(u for u in links if u.startswith(("https://", "http://")))
-            found.append(Package(meta["name"], meta["version"], have.get(key(meta["name"]), ""), links, (meta.get("description") or "")[:60_000]))
+            found.append(Package(meta["name"], meta["version"], have.get(key(meta["name"]), ""), links, (meta.get("description") or "")[:60_000],
+                                 bool(item.get("is_yanked"))))
         return found, step
 
     def on_pypi(self, name: str) -> bool | None:
@@ -171,12 +175,15 @@ class CleanMachine:
             f"pip download --quiet --disable-pip-version-check --no-deps --only-binary :all: -d /work/wheels {joined}",
             network=True, timeout=300,
         )
-        if not fetch.ok:
-            return fetch
-        return self._run(
+        if not fetch.ok:  # pip found these a moment ago, so this is about the connection and not about the library
+            raise TrialError(f"the packages couldn't be fetched, so nothing is known about this library: {fetch.tail(3) or 'no answer in time'}")
+        step = self._run(
             ". /work/venv/bin/activate && pip install --quiet --disable-pip-version-check --no-index "
             f"--find-links /work/wheels --no-deps {joined}", timeout=180,
         )
+        if step.timed_out:
+            raise TrialError("installing it took too long, so nothing is known about this library")
+        return step
 
     def probe(self, names: list[str]) -> Probe:
         script = (Path(__file__).parent / "probe.py").read_bytes()

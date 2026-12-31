@@ -17,9 +17,13 @@ from pathlib import Path
 _SECRET = re.compile(r"(^|/)(\.env(\..+)?|\.netrc|id_[a-z0-9]+|credentials.*\.json|service-account.*\.json|.+\.(pem|key|p12))$")
 _SECRET_OK = re.compile(r"(^|/)\.env\.(example|sample|template)$")
 _SKIP_DIRS = {".git", ".venv", "venv", "node_modules", "__pycache__", ".pytest_cache", "dist", "build"}
-_PYTEST = re.compile(r"(?mi)^\s*pytest\b(?!-)")
+_PYTEST = re.compile(r"(?mi)^\s*pytest\b(?!-)[^;\n]*$")  # one with a marker (; python_version < "3.10") may not go in, so it doesn't count
 _FOR_TESTS = ("test", "tests", "testing", "dev")  # where projects list what their tests need
+_FOR_TESTS_FILES = ("requirements-dev.txt", "requirements-test.txt")
+# Files that decide what installing the project gives.
+_SETUP = re.compile(r"(^|/)(pyproject\.toml|setup\.py|setup\.cfg|Pipfile|[\w.-]*\.lock|[\w.-]*(requirements|constraints)[\w.-]*\.(txt|in)|requirements/[^/]+)$")
 MAX_PROJECT_BYTES = 200 * 1024 * 1024
+_TOO_LARGE = "the project is larger than 200 MB"
 
 
 class ProjectError(Exception):
@@ -33,24 +37,16 @@ class Project:
     test: str
     manifest: str  # the file a new dependency is written to
     snapshot: tuple[tuple[str, bytes, int], ...] | None = None  # (path, content, mode) of the last commit, used instead of the disk
+    by_hand: str | None = None  # the install command, when a person gave one
 
     @classmethod
     def load(cls, root: Path, install: str | None = None, test: str | None = None) -> "Project":
         root = root.resolve()
         if not root.is_dir():
             raise ProjectError(f"{root} is not a folder")
-        pyproject = root / "pyproject.toml"
-        requirements = root / "requirements.txt"
-        if pyproject.is_file():
-            data = tomllib.loads(pyproject.read_text(encoding="utf-8"))
-            if "dependencies" in data.get("project", {}):
-                return cls(root, install or _install_command(data), test or "python -m pytest -q", "pyproject.toml")
-        if requirements.is_file():
-            files = [f for f in ("requirements.txt", "requirements-dev.txt", "requirements-test.txt") if (root / f).is_file()]
-            named = "".join((root / f).read_text(encoding="utf-8", errors="replace") for f in files)
-            command = "pip install" + "".join(f" -r {f}" for f in files) + ("" if _PYTEST.search(named) else " pytest")
-            return cls(root, install or command, test or "python -m pytest -q", "requirements.txt")
-        raise ProjectError("no [project] dependencies in pyproject.toml, and no requirements.txt")
+        read = {f: (root / f).read_text(encoding="utf-8", errors="replace") for f in ("pyproject.toml", "requirements.txt", *_FOR_TESTS_FILES) if (root / f).is_file()}
+        command, manifest = _how_to_install(read)
+        return cls(root, install or command, test or "python -m pytest -q", manifest, by_hand=install)
 
     def as_committed(self) -> "Project":
         """The project as last committed. What an agent wrote since may already need the library being judged."""
@@ -65,7 +61,24 @@ class Project:
                 (m.name.removeprefix("./"), archive.extractfile(m).read(), 0o755 if m.mode & 0o100 else 0o644)
                 for m in archive.getmembers() if m.isfile() and _may_travel(m.name)
             )
-        return replace(self, snapshot=files) if any(name == self.manifest for name, _, _ in files) else self
+        try:  # how to install it comes from the commit too, not from what was changed since
+            command, manifest = _how_to_install({name: data.decode("utf-8", "replace") for name, data, _ in files if "/" not in name})
+        except ProjectError:
+            return self
+        return replace(self, snapshot=files, install=self.by_hand or command) if manifest == self.manifest else self
+
+    def committed_text(self, name: str) -> str | None:
+        """What a file said in the last commit: "" when it wasn't there, None when there is no commit at all."""
+        if self.snapshot is not None:
+            return next((data.decode("utf-8", "replace") for known, data, _ in self.snapshot if known == name), "")
+        try:
+            show = lambda *what: subprocess.run(["git", "-C", str(self.root), *what], capture_output=True, timeout=30)  # noqa: E731
+            if show("rev-parse", "--verify", "--quiet", "HEAD").returncode:
+                return None
+            done = show("show", f"HEAD:./{name}")
+        except (OSError, subprocess.SubprocessError):
+            return None
+        return "" if done.returncode else done.stdout.decode("utf-8", "replace")
 
     def manifest_text(self) -> str:
         return self._contents()[self.manifest][0].decode("utf-8") if self.snapshot else (self.root / self.manifest).read_text(encoding="utf-8")
@@ -73,12 +86,11 @@ class Project:
     def _contents(self) -> dict[str, tuple[bytes, int]]:
         if self.snapshot is not None:
             return {name: (data, mode) for name, data, mode in self.snapshot}
-        found = {}
-        for name in self.files():
-            path = self.root / name
-            if not path.is_symlink() and path.is_file():
-                found[name] = (path.read_bytes(), 0o755 if os.access(path, os.X_OK) else 0o644)
-        return found
+        paths = [(name, self.root / name) for name in self.files()]
+        paths = [(name, path) for name, path in paths if not path.is_symlink() and path.is_file()]
+        if sum(path.stat().st_size for _, path in paths) > MAX_PROJECT_BYTES:  # before anything is read
+            raise ProjectError(_TOO_LARGE)
+        return {name: (path.read_bytes(), 0o755 if os.access(path, os.X_OK) else 0o644) for name, path in paths}
 
     def files(self) -> list[str]:
         """Paths to copy: what git tracks, or every file when it isn't a git repo. Secrets are left out."""
@@ -101,13 +113,13 @@ class Project:
         """Everything that decides what installing the project gives: the setup files, and which files exist."""
         contents = self._contents()
         parts = ["\n".join(sorted(contents)).encode("utf-8", "surrogateescape")]
-        parts += [contents.get(name, (b"", 0))[0] for name in ("pyproject.toml", "requirements.txt", "setup.py", "setup.cfg", "uv.lock", "poetry.lock")]
+        parts += [contents[name][0] for name in sorted(contents) if _SETUP.search(name)]
         return hashlib.sha256(b"\0".join(hashlib.sha256(p).digest() for p in parts)).digest()
 
     def tar(self) -> bytes:
         contents = self._contents()
         if sum(len(data) for data, _ in contents.values()) > MAX_PROJECT_BYTES:
-            raise ProjectError("the project is larger than 200 MB")
+            raise ProjectError(_TOO_LARGE)
         buffer = io.BytesIO()
         with tarfile.open(fileobj=buffer, mode="w") as archive:
             for name, (data, mode) in contents.items():
@@ -129,7 +141,7 @@ class Project:
             after = tomllib.loads(new)
         except tomllib.TOMLDecodeError as error:
             raise ProjectError("couldn't add the requirement to pyproject.toml cleanly") from error
-        expected = before["project"]["dependencies"] + [requirement]
+        expected = before["project"].get("dependencies", []) + [requirement]
         if after["project"]["dependencies"] != expected:
             raise ProjectError("couldn't add the requirement to pyproject.toml without changing something else")
         before["project"]["dependencies"] = after["project"]["dependencies"] = []
@@ -139,19 +151,46 @@ class Project:
         return self.manifest
 
 
-def _install_command(data: dict) -> str:
-    """How to install a project with what its tests need, from its pyproject.toml."""
-    project, groups = data["project"], data.get("dependency-groups", {})
+def _how_to_install(read: dict[str, str]) -> tuple[str, str]:
+    """The install command, and the file that lists the project's libraries, from the texts of its setup files."""
+    data = {}
+    if "pyproject.toml" in read:
+        try:
+            data = tomllib.loads(read["pyproject.toml"])
+        except tomllib.TOMLDecodeError as error:
+            raise ProjectError(f"pyproject.toml can't be read: {error}") from error
+    project = data.get("project", {})
+    # A project without any library may leave the list out. With a requirements.txt next to it, the libraries are there.
+    listed = "dependencies" in project or project and "dependencies" not in project.get("dynamic", []) and "requirements.txt" not in read
+    if listed:
+        return _install_command(data, {f: read[f] for f in _FOR_TESTS_FILES if f in read}), "pyproject.toml"
+    if "requirements.txt" in read:
+        files = [f for f in ("requirements.txt", *_FOR_TESTS_FILES) if f in read]
+        named = "\n".join(read[f] for f in files)
+        return "pip install" + "".join(f" -r {f}" for f in files) + ("" if _PYTEST.search(named) else " pytest"), "requirements.txt"
+    if "dependencies" in data.get("tool", {}).get("poetry", {}):
+        raise ProjectError("this project lists its libraries the older Poetry way ([tool.poetry.dependencies]), which Taster can't read. "
+                           "It reads [project] in pyproject.toml, and requirements.txt")
+    raise ProjectError("no [project] dependencies in pyproject.toml, and no requirements.txt")
+
+
+def _install_command(data: dict, files: dict[str, str]) -> str:
+    """How to install a project with what its tests need, from its pyproject.toml and the requirements files next to it."""
+    project, groups = data["project"], {_plain(name): group for name, group in data.get("dependency-groups", {}).items()}
     extras = project.get("optional-dependencies", {})
     extra = next((e for e in _FOR_TESTS if e in extras), None)
-    wants = list(project["dependencies"]) + extras.get(extra, [])
+    wants = list(project.get("dependencies", [])) + extras.get(extra, [])
     # Without a build system the project is only a folder of code: its libraries go in, and it runs from where it is.
     parts = ["-e", f".[{extra}]" if extra else "."] if "build-system" in data else wants
     group = _group(groups, next((g for g in _FOR_TESTS if g in groups), ""))
-    parts += group
-    if not any(_PYTEST.search(w) for w in wants + group):
+    parts += group + [part for file in files for part in ("-r", file)]
+    if not any(_PYTEST.search(w) for w in [*wants, *group, *files.values()]):
         parts.append("pytest")
     return "pip install " + " ".join(shlex.quote(p) for p in parts)
+
+
+def _plain(name: str) -> str:
+    return re.sub(r"[-_.]+", "-", name).lower()
 
 
 def _group(groups: dict, name: str, seen: tuple[str, ...] = ()) -> list[str]:
@@ -161,7 +200,7 @@ def _group(groups: dict, name: str, seen: tuple[str, ...] = ()) -> list[str]:
         if isinstance(item, str):
             found.append(item)
         elif "include-group" in item:
-            found += _group(groups, item["include-group"], (*seen, name))
+            found += _group(groups, _plain(item["include-group"]), (*seen, name))
     return found
 
 
@@ -170,14 +209,18 @@ def _may_travel(name: str) -> bool:
 
 
 def _insert_dependency(text: str, requirement: str) -> str:
-    section = re.search(r"(?m)^\[project\][ \t]*(#.*)?$", text)
+    section = re.search(r"(?m)^[ \t]*\[project\][ \t]*(#.*)?$", text)
     if not section:
         raise ProjectError("no [project] section in pyproject.toml")
-    start = re.compile(r"(?m)^dependencies[ \t]*=[ \t]*\[").search(text, section.end())
+    if "dependencies" not in tomllib.loads(text)["project"]:
+        return f'{text[:section.end()]}\ndependencies = ["{requirement}"]{text[section.end():]}'
+    start = re.compile(r"(?m)^[ \t]*dependencies[ \t]*=[ \t]*\[").search(text, section.end())
     if not start:
         raise ProjectError("dependencies isn't a plain list in pyproject.toml")
     end, last, comma = _scan_list(text, start.end())
     body = text[start.end():end]
+    if last is None and body.strip():  # only a comment so far
+        return f'{text[:end].rstrip()}\n    "{requirement}",\n{text[end:]}'
     if last is None:  # an empty list
         return f'{text[:start.end()]}"{requirement}"{text[end:]}'
     text = text if comma else text[:last] + "," + text[last:]

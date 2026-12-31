@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import http.client
 import json
 import os
 import re
@@ -18,7 +19,7 @@ from pathlib import Path
 from urllib.request import build_opener
 
 from .router import Router, _NoRedirect
-from .services import ServiceError
+from .services import LimitReached, ServiceError
 
 # What Taster needs to know, and the routes that can answer it, best first.
 ROUTES = {
@@ -68,9 +69,12 @@ _HOLES = """async () => {
     for (let page = 0; page < 10; page++) {
       const body = { package: { name, ecosystem: "PyPI" }, version, ...(page_token ? { page_token } : {}) };
       const reply = await produck.call({ route_id, body });
-      if (reply.status !== 200 || reply.body_truncated) return { name, version, status: reply.body_truncated ? 502 : reply.status };
-      vulns.push(...((reply.body || {}).vulns || []).map(keep));
-      page_token = (reply.body || {}).next_page_token;
+      if (reply.status !== 200) return { name, version, status: reply.status };
+      // No holes is an empty object. Nothing at all, or half an answer, is no answer.
+      const body_ok = reply.body && typeof reply.body === "object" && !reply.body_truncated && Array.isArray(reply.body.vulns || []);
+      if (!body_ok) return { name, version, status: 502 };
+      vulns.push(...(reply.body.vulns || []).map(keep));
+      page_token = reply.body.next_page_token;
       if (!page_token) return { name, version, status: 200, vulns };
     }
     return { name, version, status: 502 };
@@ -129,7 +133,7 @@ _MOVES = """async () => {
 _README = """async () => {
   const [owner, repo] = %s;
   const reply = await produck.call({ route_id: %s, path_params: { owner, repo } });
-  return { status: reply.status, content: reply.status === 200 ? String((reply.body || {}).content || "").slice(0, 90000) : "" };
+  return { status: reply.status, content: reply.status === 200 ? String((reply.body || {}).content || "").replace(/\\s/g, "").slice(0, 88000) : "" };
 }"""
 
 _REPOSITORIES = """async () => {
@@ -167,7 +171,10 @@ class ProduckServices:
     def connect(self) -> None:
         """Ask `search` which of the known routes exist and need no further sign-in."""
         ids = [route for routes in ROUTES.values() for route in routes]
-        self._usable = dict(self._run("search", "Produck", "find routes", _FIND % json.dumps(ids)))
+        pairs = self._run("search", "Produck", "find routes", _FIND % json.dumps(ids))
+        if not isinstance(pairs, list) or not all(isinstance(p, list) and len(p) == 2 and isinstance(p[0], str) for p in pairs):
+            raise ServiceError("Produck", "sent a list of routes Taster can't read")
+        self._usable = dict(pairs)
 
     def holes(self, packages: list[tuple[str, str]]) -> dict[tuple[str, str], list[dict]]:
         found: dict[tuple[str, str], list[dict]] = {}
@@ -175,13 +182,16 @@ class ProduckServices:
         for attempt in range(1, TRIES + 1):
             left = [p for p in packages if p not in found]
             answers = self._run("execute", "OSV", route, _HOLES % (json.dumps(left), json.dumps(route)))
-            found |= {(a["name"], a["version"]): a["vulns"] for a in answers if a["status"] == 200}
-            failed = [a for a in answers if a["status"] != 200]
-            if not failed:
-                return found
+            answers = [a for a in answers if isinstance(a, dict)] if isinstance(answers, list) else []
+            found |= {(a.get("name"), a.get("version")): a["vulns"] for a in answers if a.get("status") == 200 and isinstance(a.get("vulns"), list)}
+            left = [p for p in packages if p not in found]  # by what was asked, so a package missing from the answer counts too
+            if not left:
+                return {p: found[p] for p in packages}
             if attempt < TRIES:
                 self.wait(2 ** (attempt - 1))
-        raise ServiceError("OSV", f"no answer for {len(failed)} of {len(packages)} packages (status {failed[0]['status']})", attempts=TRIES)
+        status = next((a["status"] for a in answers if a.get("status") not in (200, None)), "none")
+        raise ServiceError("OSV", f"no answer for {len(left)} of {len(packages)} packages (status {status})", attempts=TRIES,
+                           known={p: found[p] for p in packages if p in found})
 
     def repository(self, owner: str, name: str) -> dict | None:
         reply = self._first("repository", lambda route: _REPOSITORY % (json.dumps(owner), json.dumps(name), json.dumps(route)))
@@ -190,13 +200,16 @@ class ProduckServices:
     def page(self, url: str) -> tuple[int, str]:
         def read() -> list:
             reply = self._first("page", lambda route: _PAGE % (json.dumps(route), json.dumps(url), 2 * _PAGE_LIMIT, _PAGE_LIMIT))
-            return [int(reply.get("page") or reply["status"]), reply.get("text", "")]
+            status = int(reply.get("page") or reply["status"])
+            if status in _BUSY:  # the page itself is having trouble: that passes, so it isn't remembered
+                raise ServiceError("Firecrawl", f"{url} answered {status}")
+            return [status, str(reply.get("text") or "")]
 
         return tuple(self._kept("page", url, read))
 
     def moves(self, name: str) -> list[dict]:
         ask = [f"Replace {name} with", f"merged pull request: migrate from {name} to another Python library"]
-        return self._kept("moves", name, lambda: self._first("moves", lambda route: _MOVES % (json.dumps(ask), json.dumps(route)))["hits"])
+        return self._kept("moves", name, lambda: self._first("moves", lambda route: _MOVES % (json.dumps(ask), json.dumps(route)), "hits")["hits"])
 
     def readme(self, owner: str, name: str) -> str:
         try:
@@ -205,7 +218,10 @@ class ProduckServices:
             if text := self._raw(owner, name):
                 return text
             raise
-        return base64.b64decode(reply.get("content") or "", validate=False).decode("utf-8", "replace")[:_PAGE_LIMIT]
+        try:
+            return base64.b64decode(reply.get("content") or "", validate=False).decode("utf-8", "replace")[:_PAGE_LIMIT]
+        except ValueError as error:
+            raise ServiceError("GitHub", "sent a README Taster can't read") from error
 
     @staticmethod
     def _raw(owner: str, name: str) -> str:
@@ -216,7 +232,7 @@ class ProduckServices:
             try:
                 with build_opener(_NoRedirect).open(f"https://raw.githubusercontent.com/{owner}/{name}/HEAD/{file}", timeout=10) as reply:
                     return reply.read(_PAGE_LIMIT).decode("utf-8", "replace")
-            except OSError:
+            except (OSError, http.client.HTTPException):
                 continue
         return ""
 
@@ -224,7 +240,7 @@ class ProduckServices:
         names = [n for n in dict.fromkeys(names) if _REPOSITORY_NAME.fullmatch(n)][:40]
         if not names:
             return []
-        return self._first("repositories", lambda route: _REPOSITORIES % (json.dumps(names), json.dumps(route)))["found"]
+        return self._first("repositories", lambda route: _REPOSITORIES % (json.dumps(names), json.dumps(route)), "found")["found"]
 
     # -- plumbing -----------------------------------------------------------------------------
 
@@ -239,8 +255,11 @@ class ProduckServices:
             raise ServiceError(SERVICE[need], "connect it in Produck's Connections first" if sign_in else "Produck has no route for this now")
         return ready
 
-    def _first(self, need: str, code: Callable[[str], str]) -> dict:
-        """Try each route in turn. Busy ones get another try; a refusal moves on to the next route."""
+    def _first(self, need: str, code: Callable[[str], str], a_list: str = "") -> dict:
+        """Try each route in turn. Busy ones get another try; a refusal moves on to the next route.
+
+        `a_list` names the list an answer must bring. Without it, the question isn't answered.
+        """
         attempts, status = 0, 0
         for route in self._routes(need):
             for again in range(TRIES):
@@ -250,13 +269,16 @@ class ProduckServices:
                 if not isinstance(status, int):
                     raise ServiceError(SERVICE[need], "sent an answer Taster can't read", attempts=attempts)
                 if status in (200, 404):
+                    if a_list and not isinstance(reply.get(a_list), list):
+                        raise ServiceError(SERVICE[need], "sent an answer Taster can't read", attempts=attempts)
                     return reply
                 if status not in _BUSY:
                     break
                 if again < TRIES - 1:
                     self.wait(2 ** again)
-        why = "Produck is out of credits" if status == _SPENT else f"answered {status}"
-        raise ServiceError(SERVICE[need], why, attempts=attempts)
+        if status == _SPENT:
+            raise LimitReached(SERVICE[need], "Produck is out of credits", attempts=attempts)
+        raise ServiceError(SERVICE[need], f"answered {status}", attempts=attempts)
 
     def _kept(self, need: str, about: str, ask: Callable):
         """Firecrawl and Exa cost credits, so their answers are used again for a day. Holes are always looked up fresh."""

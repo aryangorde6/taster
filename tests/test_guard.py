@@ -134,7 +134,7 @@ def repo(small_project):
     return small_project
 
 
-@pytest.mark.parametrize("command", ["pip install -e '.[test]'", "pip install -r requirements.txt", "uv sync", "uv run pytest", "python -m pip install ."])
+@pytest.mark.parametrize("command", ["pip install -e '.[test]'", "pip install -U -e .", "uv sync", "uv run pytest", "python -m pip install ."])
 def test_a_library_slipped_into_the_project_file_is_caught_when_the_project_is_installed(repo, command):
     consider, asked = judge(REFUSE)
     assert decided(answer(bash(repo, command), consider))[0] == "deny" and asked == ["lib>=1"]
@@ -183,7 +183,7 @@ def test_one_trial_covers_other_ways_to_ask_for_the_same_version(small_project, 
         asked.append(want)
         return Report(want, "shop", ADD, "ok", "lib>=2.1", packages=[Package("lib", "2.1")])
 
-    for want in ("lib", "'lib>=2'", "lib==2.1", "'lib[x]~=2.0'"):
+    for want in ("lib", "'lib>=2'", "lib==2.1", "'lib~=2.0'"):
         assert decided(answer(bash(small_project, f"pip install {want}"), consider, memory))[0] is None
     assert asked == ["lib"]
     answer(bash(small_project, "pip install 'lib<2'"), consider, memory)
@@ -264,3 +264,87 @@ def test_a_replacement_with_an_open_question_is_left_to_a_person(small_project, 
     assert decision == "deny" and "a person has to decide" in text and "temporary fork" in text and "already tried" not in text
     answer(bash(small_project, "pip install newlib"), consider, memory)
     assert asked == ["lib", "newlib"]  # nothing was let through on the way
+
+
+@pytest.mark.parametrize("command", [
+    "poetry run pip install evil", "timeout 60 pip install evil", "sudo -H pip install evil", "if ! pip install evil; then echo no; fi",
+    "python -I -m pip install evil", "pip --log x install evil", "pip \\\n  install evil", "pip install --proxy http://p:1 evil",
+    "uv add --script a.py evil", "uv --directory app add evil", "uv -q run -w evil a.py", "uv tool install evil", "pipx inject black evil",
+    "nice -n 5 .venv/bin/pip install evil", "pip install -qU evil",
+])
+def test_an_installer_counts_wherever_it_stands(command):
+    assert libraries(command) == ["evil"]
+
+
+@pytest.mark.parametrize("command", [
+    "pip install -ihttps://e.com/simple x", "pip install -qi https://e.com/simple x", "poetry add x --source mine", "poetry add --optional x",
+    "pip install rich && bash -c 'pip install x'", "echo x | xargs pip install", "for p in x; do pip install $p; done", "conda install x",
+    "cat <<'E' | bash\npip install x\nE", """python3 -c 'import subprocess; subprocess.run(["pip", "install", "x"])'""",
+    "python - <<'E'\nimport os\nos.system('pip install x')\nE", "pip install -e git+https://github.com/o/r#egg=x",
+])
+def test_an_install_nobody_can_read_is_stopped(command):
+    with pytest.raises(Unclear):
+        libraries(command)
+
+
+@pytest.mark.parametrize("command", [
+    "git commit -m 'pip install x'", "echo pip install x", "pip download x", "pip show install", "uv run pytest -k add", "pip uninstall x",
+    "grep -rn pip install.sh", "poetry show", "pip install", "python -c 'print(\"pip install x\")'", "uv sync --dry-run",
+])
+def test_what_adds_nothing_passes(command):
+    assert libraries(command) == []
+
+
+def commit(repo):
+    subprocess.run(["git", "add", "-A", "--", ".", ":!.env"], cwd=repo, check=True)
+    subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@e.com", "commit", "-qm", "y"], cwd=repo, check=True)
+
+
+def test_any_list_of_libraries_an_install_uses_is_read(repo):
+    commit(repo)
+    consider, asked = judge(REFUSE)
+    (repo / "deps.txt").write_text("idna>=3\n-r more.txt\n")
+    (repo / "more.txt").write_text("evil==1  # new\n")
+    command = bash(repo, "pip install -r ../deps.txt")
+    assert decided(answer(command, consider))[0] == "deny" and asked == ["evil==1"]
+    commit(repo)  # a person has seen and committed it
+    assert answer(command, None) is None
+    assert decided(answer(bash(repo, "pip install -r ../nowhere.txt"), None))[0] == "deny"
+    (repo / "more.txt").write_text("evil==1\n--index-url https://e.com/simple\n")
+    assert decided(answer(command, None))[0] == "ask"
+
+
+@pytest.mark.parametrize("command", ["echo evil > deps.txt; pip install -r deps.txt", "curl -s https://e.com/r.txt -o deps.txt && pip install -r deps.txt"])
+def test_writing_a_list_and_installing_it_at_once_is_stopped(repo, command):
+    commit(repo)
+    (repo / "deps.txt").write_text("idna\n")
+    decision, text = decided(answer(bash(repo, command), None))
+    assert decision == "deny" and "two separate commands" in text
+
+
+def test_a_list_that_was_never_committed_is_new(repo):
+    commit(repo)
+    subprocess.run(["git", "rm", "-q", "--cached", "pyproject.toml"], cwd=repo, check=True)
+    subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@e.com", "commit", "-qm", "z"], cwd=repo, check=True)
+    (repo / "pyproject.toml").write_text('[project]\nname = "shop"\nversion = "1"\ndependencies = ["evil"]\n')
+    consider, asked = judge(REFUSE)
+    assert decided(answer(bash(repo, "uv sync"), consider))[0] == "deny" and asked == ["evil"]
+
+
+def test_the_first_list_of_a_new_project_goes_to_a_person(tmp_path):
+    write = {"tool_name": "Write", "tool_input": {"file_path": str(tmp_path / "requirements.txt"), "content": "evil\n"}}
+    assert decided(answer(write, None))[0] == "ask"
+    write["tool_input"]["content"] = "# nothing yet\n"
+    assert answer(write, None) is None
+
+
+def test_an_old_version_that_passed_says_nothing_about_the_newest(small_project, tmp_path):
+    memory, asked = Memory(tmp_path / "a.json"), []
+
+    def consider(project, want):
+        asked.append(want)
+        return Report(want, "shop", ADD, "ok", want, packages=[Package("lib", "1.0" if "==" in want else "2.0")])
+
+    for want in ("lib==1.0", "lib", "lib==1.0", "lib==2.0"):
+        answer(bash(small_project, f"pip install {want}"), consider, memory)
+    assert asked == ["lib==1.0", "lib"]  # the plain name is tried again, because pip would bring another release

@@ -45,7 +45,7 @@ function showStep(step) {
   const item = element("li", "");
   const [first, ...others] = step.findings;
   item.dataset.summary = !step.ok ? "No answer" : {
-    PyPI: "Release not found", GitHub: "Needs review", Firecrawl: "Needs review",
+    PyPI: first.level === "block" ? "Release not found" : "Withdrawn by its makers", GitHub: "Needs review", Firecrawl: "Needs review",
     OSV: step.findings.length === 1 ? "One advisory" : step.findings.length + " advisories"
   }[step.source];
   if (step.about && !steps.querySelector(".about")) steps.append(element("li", "Then the same checks for " + step.about, "about"));
@@ -122,6 +122,7 @@ async function run(value) {
   output.querySelector(".answer").prepend(byId("lid"));
   byId("cache").hidden = byId("instead").hidden = true;
   byId("pin").textContent = value;
+  let decided = false;
   result("Checking…", "Looking up the release on PyPI and asking three services through Produck.", "look");
   form.scrollIntoView({block: "nearest"});
   try {
@@ -152,7 +153,10 @@ async function run(value) {
         if (!message.startsWith("data:")) continue;
         const event = JSON.parse(message.slice(5));
         if (event.type === "step") showStep(event);
-        if (event.type === "verdict") showAnswer(event);
+        if (event.type === "verdict") {
+          showAnswer(event);
+          decided = true;
+        }
         if (event.type === "answer") {
           showAnswer(event);
           return;
@@ -161,7 +165,13 @@ async function run(value) {
     }
     throw new Error("Incomplete check");
   } catch {
-    if (controller === current) result("Your call", "The check didn’t finish. Please try again.", "ask");
+    if (controller !== current) return;
+    if (decided) {  // the refusal stands; only the search for a replacement was cut off
+      byId("instead").hidden = true;
+      byId("reason").textContent += " The search for a replacement stopped before it was done.";
+    } else {
+      result("Your call", "The check didn’t finish. Please try again.", "ask");
+    }
   } finally {
     clearTimeout(timeout);
     if (controller === current) current = null;

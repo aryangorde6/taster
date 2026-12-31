@@ -48,6 +48,7 @@ def test_a_refusal_shows_the_replacement_and_hands_that_over(ready, capsys, monk
     other = Report("newlib", "shop", ADD, "newlib==3.0 went in", "newlib>=3.0")
     report = Report("lib", "shop", REFUSE, "lib has a hole", instead=Instead("newlib", [{"name": "big/one", "stars": 900, "link": "x"}], other))
     given = []
+    monkeypatch.setattr(cli.pull, "ready", lambda project: None)
     monkeypatch.setattr(cli.pull, "make_branch", lambda project, what: given.append(what.requirement) or "taster/add-newlib")
     monkeypatch.setattr(cli.pull, "open_pull_request", lambda project, what, branch, asked: given.append(asked.want) or "https://pr")
     assert cli.main([*ready(report), "--pull-request"]) == 1
@@ -58,6 +59,7 @@ def test_a_refusal_shows_the_replacement_and_hands_that_over(ready, capsys, monk
 def test_an_uncertain_replacement_is_never_handed_over(ready, capsys, monkeypatch):
     other = Report("newlib", "shop", "ask", "temporary fork", "newlib>=3.0")
     report = Report("lib", "shop", REFUSE, "lib has a hole", instead=Instead("newlib", [], other))
+    monkeypatch.setattr(cli.pull, "ready", lambda project: None)
     monkeypatch.setattr(cli.pull, "make_branch", lambda *_: pytest.fail("no branch for an open question"))
     assert cli.main([*ready(report), "--branch"]) == 1
     assert "MAYBE THIS ONE" in capsys.readouterr().out

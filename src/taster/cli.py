@@ -9,7 +9,7 @@ import sys
 from pathlib import Path
 
 from . import __version__, guard, pull
-from .agent import ADD, ASK_PERSON, REFUSE, Event, Report, Taster
+from .agent import ADD, ASK_PERSON, REFUSE, Event, Report, Taster, library
 from .checks import ASK, BLOCK
 from .produck import ProduckServices
 from .project import Project, ProjectError
@@ -23,8 +23,15 @@ _COLOUR = {ADD: "32", REFUSE: "31", ASK_PERSON: "33", BLOCK: "31", ASK: "33"}
 _MARK = {BLOCK: "x", ASK: "?"}
 
 
+class _Parser(argparse.ArgumentParser):
+    def error(self, message: str):
+        """A mistyped command isn't an answer, so it doesn't end with 2, which means "your call"."""
+        self.print_usage(sys.stderr)
+        self.exit(FAILED, f"{self.prog}: error: {message}\n")
+
+
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="taster", description="Tries a library on a clean machine before you add it to your project.")
+    parser = _Parser(prog="taster", description="Tries a library on a clean machine before you add it to your project.")
     parser.add_argument("--version", action="version", version=__version__)
     commands = parser.add_subparsers(dest="command", required=True)
     add = commands.add_parser("add", help="check and try a library, then hand the change over")
@@ -48,7 +55,10 @@ def main(argv: list[str] | None = None) -> int:
 
     say = (lambda event: None) if args.json else _say
     try:
+        library(args.library)  # before anything connects or starts
         project = Project.load(args.project, args.install, args.test)
+        if args.branch or args.pull_request:
+            pull.ready(project)
         report = Taster(project, _services(), say).consider(args.library)
         where = ""
         asked = report if report.instead else None  # the library asked for was refused, and another one took its place
@@ -80,6 +90,8 @@ def _protect(folder: Path) -> int:
     except (ProjectError, OSError) as error:
         print(f"taster: {_clean(str(error))}", file=sys.stderr)
         return FAILED
+    if not guard.has_commits(folder):
+        print("There is no git commit here yet. The guard finds new libraries by comparing with the last commit, so make one first.")
     print(f"The guard is on: {path}\nStart the agent with PRODUCK_API_KEY set. Take the hooks out of that file to switch it off.")
     return 0
 

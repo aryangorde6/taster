@@ -22,11 +22,17 @@ _FILLER = (r"(?:(?:the|a|an|its|our|new|newer|patched|maintained|actively|upstre
            r"unmaintained|vulnerable|deprecated|insecure)\s+)*")
 _NAME = _FILLER + r"(?:[\w.-]+/)?(?P<new>[A-Za-z0-9][\w.-]*)"
 _THING = r"(?:\s+(?:dependency|dependencies|library|package|module|usage|dep))?"
-_SWITCH = r"\b(?:replac|migrat|switch|swap|mov|chang|convert|port|transition|drop|remov|deprecat|ditch)\w*\b"
+_SWITCH = r"\b(?:replac|migrat|switch|swap|mov|chang|convert|port|transition)\w*\b"
+_DROP = r"\b(?:drop|remov|deprecat|ditch)\w*\b"
+_BETWEEN = r"(?:(?!\b(?:with|by|to|into)\b|->|→|=>)[^.;])*?"  # after one of these words comes what they moved to, not from
+_AND_MORE = r"(?:\s*(?:,|&|\+|\band\b)\s*(?!(?:use|using|switch|switching|move|moving)\b)[\w.-]+)*"  # "replace a and b with c"
 _STANDARD = re.compile(r"^(?:the\s+)?(?:pythons?3?\s+)?(?:own\s+)?(?:standard|stdlib|std|built-?in|native)\b", re.I)
-_LEADS_TO = r"(?:with|by|to|for|in favou?r of|->|→|=>|(?:and|,)\s+(?:use|using|switch to|switching to|move to|moving to))"
+_CLEARLY = r"in favou?r of|->|→|=>|(?:and|,)\s+(?:use|using|switch to|switching to|move to|moving to)"
+_LEADS_TO = rf"(?:with|by|to|for|{_CLEARLY})"
 _NOT_NAMES = {"python", "pythons", "use", "using", "support", "something", "another", "other", "custom", "own", "internal", "latest", "version",
-              "fix", "make", "avoid", "allow", "get", "reduce", "improve", "address", "testing", "tests", "native", "it", "its", "this", "that"}
+              "fix", "make", "avoid", "allow", "get", "reduce", "improve", "address", "testing", "tests", "native", "it", "its", "this", "that",
+              "simplify", "speed", "performance", "security", "compatibility", "maintainability", "consistency", "clarity", "reasons", "better",
+              "enable", "resolve", "remove", "keep", "prevent", "ensure", "handle", "match", "work", "be", "a", "an", "the", "and", "or"}
 
 
 @dataclass(frozen=True)
@@ -84,7 +90,9 @@ def rank(moves: list[Move], records: list[dict]) -> tuple[list[Option], Option |
 def _new_name(old: str, title: str) -> str:
     title = " ".join(re.sub(r"[`\"*]|['’](?=s\b)|(?<!\w)['’]|['’](?!\w)", "", title).split())
     was = r"(?<![\w@/.-])" + r"[-_. ]?".join(map(re.escape, re.split(r"[-_.]+", old))) + r"(?![\w/-])"
-    after = re.search(rf"(?:{_SWITCH}[^.;]*?{was}{_THING}\s*{_LEADS_TO}|^{was}\s*(?:->|→|=>))\s*(?P<rest>.+)", title, re.I)
+    source = rf"{was}{_THING}{_AND_MORE}"
+    after = re.search(rf"(?:{_SWITCH}{_BETWEEN}{source}\s*{_LEADS_TO}|{_DROP}{_BETWEEN}{source}\s*(?:{_CLEARLY})"
+                      rf"|^(?:[\w()/-]+:\s*)?from\s+{was}{_THING}\s+to|^{was}\s*(?:->|→|=>))\s*(?P<rest>.+)", title, re.I)
     if after:
         if _STANDARD.match(after["rest"]):
             return OWN

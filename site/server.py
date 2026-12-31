@@ -14,7 +14,7 @@ from collections import deque
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qsl
+from urllib.parse import parse_qsl, quote
 
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT.parent / "src"))
@@ -24,8 +24,9 @@ from taster.agent import own_words
 from taster.checks import ASK, BLOCK, NOTE, Finding
 from taster.produck import ProduckServices
 from taster.router import Router
-from taster.services import ServiceError
+from taster.services import LimitReached, ServiceError
 from taster.trial import Package, key
+from taster.versions import order
 
 HOUR = 3600
 PER_VISITOR, TOTAL, CONCURRENT = 10, 60, 4
@@ -75,11 +76,11 @@ def parse(query: str) -> tuple[str, str]:
     return key(name), version
 
 
-def metadata(name: str, version: str) -> Package | None:
-    """A missing project or release is different from an unanswered question."""
+def pypi(path: str) -> dict | None:
+    """PyPI's own record, or None when there is no such thing. That is different from an unanswered question."""
     conn = http.client.HTTPSConnection("pypi.org", timeout=SOCKET_TIMEOUT)
     try:
-        conn.request("GET", f"/pypi/{name}/json", headers={"Accept": "application/json"})
+        conn.request("GET", path, headers={"Accept": "application/json"})
         with conn.getresponse() as response:
             if response.status == 404:
                 return None
@@ -90,16 +91,31 @@ def metadata(name: str, version: str) -> Package | None:
         conn.close()
     if len(raw) > MAX_METADATA:
         raise ServiceError("PyPI", "Metadata too large")
-    data = json.loads(raw)
-    info = data["info"]
-    if version and version not in data["releases"]:
+    return json.loads(raw)
+
+
+def metadata(name: str, version: str) -> Package | None:
+    """One release of a library: the one asked for, or the newest. None when nothing like it was published."""
+    data = pypi(f"/pypi/{name}/json")
+    if data is None:
         return None
-    version = version or info["version"]
+    info = data["info"]
+    published = {v: files for v, files in (data.get("releases") or {}).items() if files}
+    wanted = version or info["version"]  # v2.0 and 2.0.0 are the same release, whichever way PyPI writes it
+    version = wanted if wanted in published else next((v for v in published if order(v) == order(wanted)), None)
+    if version is None:
+        return None
     if len(version) > 100 or not VERSION.fullmatch(version):
         raise ServiceError("PyPI", "Unknown version")
+    if version != info["version"]:  # an older release has its own words and links
+        try:
+            info = (pypi(f"/pypi/{name}/{quote(version, safe='')}/json") or {})["info"]
+        except (ServiceError, OSError, http.client.HTTPException, ValueError, KeyError, TypeError):
+            info = {**info, "description": ""}
     urls = [*(info.get("project_urls") or {}).values(), info.get("home_page")]
     return Package(name, version, links=tuple(url for url in urls if isinstance(url, str)),
-                   description=str(info.get("description") or "")[:60_000])
+                   description=str(info.get("description") or "")[:60_000],
+                   yanked=all(isinstance(f, dict) and f.get("yanked") for f in published[version]))
 
 
 class CarefulServices(ProduckServices):
@@ -108,16 +124,16 @@ class CarefulServices(ProduckServices):
     spent = {need: deque() for need in PAID_A_DAY}
     lock = threading.Lock()
 
-    def _first(self, need, code):
+    def _first(self, need, code, *more):
         if need in PAID_A_DAY:
             with self.lock:
                 used, now = self.spent[need], time.monotonic()
                 while used and used[0] <= now - 24 * HOUR:
                     used.popleft()
                 if len(used) >= PAID_A_DAY[need]:
-                    raise ServiceError("Produck", "This page's limit for today is reached")
+                    raise LimitReached("Produck", "this page's limit for today is reached")
                 used.append(now)
-        return super()._first(need, code)
+        return super()._first(need, code, *more)
 
 
 def connect(deadline: float) -> ProduckServices:
@@ -207,7 +223,7 @@ def lookup(name, version, pool):
         yield answer(name, version, [result])
         return
     if package is None:
-        reason = f"PyPI has no release for {name}=={version}." if version else f"PyPI lists no library called {name}."
+        reason = f"PyPI has no release for {name}=={version}." if version else f"PyPI lists no library called {name}, or nothing of it was ever published."
         result = step("PyPI", start, True, [Finding(BLOCK, "PyPI", reason)], page)
         yield result
         yield answer(name, version, [result])
@@ -215,6 +231,9 @@ def lookup(name, version, pool):
 
     page += package.version + "/"
     steps = []
+    if package.yanked:
+        steps.append(step("PyPI", start, True, checks.withdrawn(package), page))
+        yield steps[-1]
     started = time.monotonic()
     try:
         services = pool.submit(connect, deadline).result(timeout=max(0, deadline - started))
@@ -223,7 +242,7 @@ def lookup(name, version, pool):
             steps.append(failed(source, started, page, "Taster couldn't connect to Produck to run the checks."))
             yield steps[-1]
     else:
-        steps = yield from three(package, services, page, deadline, pool)
+        steps += yield from three(package, services, page, deadline, pool)
     result = answer(name, package.version, steps)
     if result["verdict"] == "refuse":
         yield {**result, "type": "verdict"}  # on the screen at once, while something better is looked for
@@ -280,7 +299,11 @@ def better(package, steps, services, deadline, pool):
         text += f"{len(projects)} known projects moved to {name}, {projects[0]['name']} among them"
         yield step("Exa", start, True, [Finding(NOTE, "Exa", text, projects[0]["link"])], "https://github.com")
     found = pool.submit(metadata, key(name), "").result(timeout=deadline - time.monotonic())
-    if found is None or found.pin == package.pin:
+    if found and not projects:
+        need = max((f["fixed_in"] for f in blocks), key=order)
+        if order(found.version) < order(need):  # the newest stable release can be older than the fix for a preview
+            found = pool.submit(metadata, key(name), need).result(timeout=deadline - time.monotonic())
+    if found is None or found.yanked or found.pin == package.pin:
         return None
     page = f"https://pypi.org/project/{found.name}/{found.version}/"
     result = answer(found.name, found.version, (yield from three(found, services, page, deadline, pool, about=found.pin)))
@@ -316,13 +339,15 @@ class Run:
             self.publish(answer(*request, [failed("Taster", time.monotonic(), "")]))
 
     def __iter__(self):
-        pos = 0
+        pos, patience = 0, DEADLINE + 1
         while True:
             with self.changed:
-                if not self.changed.wait_for(lambda: pos < len(self.events), DEADLINE + 1):
+                if not self.changed.wait_for(lambda: pos < len(self.events), patience):
                     return
                 event = self.events[pos]
             yield event
+            if event["type"] == "verdict":  # the search for something better may take longer
+                patience = REPLACEMENT_DEADLINE + 1
             if event["type"] == "answer":
                 return
             pos += 1
@@ -446,7 +471,6 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.flush()
 
     do_HEAD = do_GET  # link previews ask for the headers only
-
 
 
 if __name__ == "__main__":

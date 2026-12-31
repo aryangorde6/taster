@@ -28,7 +28,9 @@ def body(report: Report, asked: Report | None = None) -> str:
     lines = _why_another(asked) if asked else []
     lines += [f"**{_WORD[report.verdict]}.** {_flat(report.headline)}", ""]
     if report.requirement and report.verdict == ADD:
-        lines += [f"Adds `{report.requirement}`. Tests before: {report.tests_before}, after: {report.tests_after}.", ""]
+        counted = None not in (report.tests_before, report.tests_after)
+        tests = f"Tests before: {report.tests_before}, after: {report.tests_after}." if counted else "The project's test command passed before and after."
+        lines += [f"Adds `{report.requirement}`. {tests}", ""]
     lines += ["| | What was found | Source |", "|---|---|---|"]
     lines += [f"| {_MARK[f.level]} | {_flat(f.text)} | {f'[{f.source}]({f.link})' if f.link else f.source} |" for f in report.findings]
     if report.skipped:
@@ -48,10 +50,17 @@ def _why_another(asked: Report) -> list[str]:
             f"It is a different library, so code written for `{_flat(asked.want)}` has to change.", ""]
 
 
+def ready(project: Project) -> None:
+    """The trial uses the files as they are now, and a branch starts from the last commit. Both must list the same libraries."""
+    if _git(project.root, "status", "--porcelain", "--", project.manifest):
+        raise PullError(f"{project.manifest} has changes that aren't committed. Commit them or set them aside first, so the branch holds what was tried")
+
+
 def make_branch(project: Project, report: Report) -> str:
     """Commit the new line on its own branch, in a separate working folder, so open work isn't touched."""
     if report.verdict != ADD:
         raise PullError("only a library that passed gets a branch")
+    ready(project)
     root = Path(_git(project.root, "rev-parse", "--show-toplevel"))
     inside = project.root.relative_to(root)
     branch = "taster/add-" + re.sub(r"[^a-z0-9.]+", "-", re.split(r"[\[<>=!~]", report.requirement)[0].lower())
@@ -72,8 +81,11 @@ def make_branch(project: Project, report: Report) -> str:
 
 def open_pull_request(project: Project, report: Report, branch: str, asked: Report | None = None) -> str:
     _git(project.root, "push", "--quiet", "-u", "origin", branch)
-    return _call(["gh", "pr", "create", "--head", branch, "--title", f"Add {report.requirement}", "--body-file", "-"],
-                 project.root, body(report, asked)).splitlines()[-1]
+    said = _call(["gh", "pr", "create", "--head", branch, "--title", f"Add {report.requirement}", "--body-file", "-"],
+                 project.root, body(report, asked)).split()
+    if not said:
+        raise PullError(f"the branch {branch} is pushed, but GitHub didn't say whether the pull request was opened")
+    return said[-1]
 
 
 def _git(folder: Path, *args: str) -> str:

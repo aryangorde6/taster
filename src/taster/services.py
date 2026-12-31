@@ -8,9 +8,14 @@ from typing import Protocol
 class ServiceError(Exception):
     """A service didn't answer. A check that ends this way counts as "not known", never as "fine"."""
 
-    def __init__(self, service: str, message: str, *, attempts: int = 1):
+    def __init__(self, service: str, message: str, *, attempts: int = 1, known: dict | None = None):
         super().__init__(f"{service}: {message}")
         self.service, self.message, self.attempts = service, message, attempts
+        self.known = known or {}  # the part that did get an answer: a known hole counts, whatever else is missing
+
+
+class LimitReached(ServiceError):
+    """No credits left, or a daily limit of our own. The message is ours, so anyone may read it."""
 
 
 class Services(Protocol):

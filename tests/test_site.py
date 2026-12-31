@@ -253,7 +253,7 @@ def test_pypi_only_uses_the_fixed_host_and_valid_release(monkeypatch):
             return self
 
         def read(self, limit):
-            return b'{"info":{"version":"2","project_urls":{"Source":"https://github.com/org/lib"}},"releases":{"2":[]}}'
+            return b'{"info":{"version":"2","project_urls":{"Source":"https://github.com/org/lib"}},"releases":{"2":[{"yanked":false}],"1":[]}}'
 
         def close(self, *args):
             pass

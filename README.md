@@ -55,20 +55,25 @@ docker pull python:3.12
 export PRODUCK_API_KEY=...      # keep it out of your shell history and your repo
 ```
 
-Then, in your own project:
+Then, in your own project, choose one:
 
 ```bash
 taster add httpx                  # check it, try it, print the answer
-taster add httpx --branch         # if it passes, put the change on its own branch
-taster add httpx --pull-request   # and open a pull request with the evidence
-taster protect                    # make Claude Code ask Taster before it adds any library here
+taster add httpx --branch         # the same, and if it passes, put the change on its own branch
+taster add httpx --pull-request   # the same, and push that branch and open a pull request with the evidence
 ```
 
-It works for Python projects that list their libraries in `pyproject.toml` or `requirements.txt`, and finds their test tools in extras, dependency groups or `requirements-dev.txt`. The exit code is 0 for add, 1 for refuse, 2 for "your call" and 3 when Taster itself couldn't run.
+To make Claude Code ask Taster before it adds any library there:
+
+```bash
+taster protect
+```
+
+It works for Python projects that list their libraries under `[project]` in `pyproject.toml`, or in `requirements.txt`, and finds their test tools in extras, dependency groups or `requirements-dev.txt`. The older Poetry layout (`[tool.poetry.dependencies]`) isn't read yet. The exit code is 0 for add, 1 for refuse, 2 for "your call" and 3 when Taster couldn't run, a mistyped command included.
 
 ## What happens
 
-1. **Your project goes to an empty container.** Only the files git tracks, never `.env` or key files. It installs, and its tests run once as they are.
+1. **Your project goes to an empty container.** The files git tracks, or every file when the folder isn't in git, but never `.env` or key files. It installs, and its tests run once as they are.
 2. **Three services are asked at the same time**, about the exact versions that would be installed: OSV for known security holes, GitHub for whether anyone still looks after the code, and Firecrawl for whether the library's own page says it was given up.
 3. **A version with a serious hole is turned down before it is installed.** If a later version fixes it, Taster moves there by itself and checks again.
 4. **The library goes in with the network off**, as a ready-built package, so no setup script runs. Taster imports it and watches: does it open key files (there are fake ones lying around), reach for the network, or start programs?
@@ -78,7 +83,7 @@ It works for Python projects that list their libraries in `pyproject.toml` or `r
 |---|---|
 | **Add it** | Every check gave an answer, nothing serious was found, and the tests still pass |
 | **Don't add it** | It doesn't exist, has a serious hole with no fix, is listed as malicious, reads key files, or breaks the tests |
-| **Your call** | A lesser hole, an abandoned project, a changed version of something you already use, or a check that got no answer |
+| **Your call** | A lesser hole, an abandoned project, a release its makers withdrew, a changed version of something you already use, or a check that got no answer |
 
 ### "No, but use this one"
 
@@ -91,11 +96,11 @@ A no doesn't finish anybody's work. So when no version of a library can go in, T
 
 For `orjson` that finds fourteen projects, vLLM, Home Assistant and Sentry among them, which moved to `meteorjson` in December 2026 (the video shows an earlier run, with nine). It also finds the catch in its README, a temporary fork that stops on 31 May 2027, so the answer there is "your call". For `pdfkit` it finds no such move, and says that it knows no replacement.
 
-`taster protect` puts the same check in front of a coding agent. It reads each command before it runs, looks at edits to the project file, and takes a last look when the agent wants to stop. The agent gets the reason and the tried replacement, so it can finish the job.
+`taster protect` puts the same check in front of a coding agent. It reads each command before it runs, looks at edits to the project file and to requirements files, and takes a last look when the agent wants to stop. What is new is found by comparing with the last commit. An install it can't read, such as one inside another command, from a web address or through conda, is stopped. The agent gets the reason and the tried replacement, so it can finish the job.
 
 ## How it uses Produck
 
-Every outside question goes through [Produck's hosted MCP router](https://agentic.tryproduck.com/mcp), with its two tools:
+The four services are asked through [Produck's hosted MCP router](https://agentic.tryproduck.com/mcp), with its two tools:
 
 | Tool | What Taster does with it |
 |---|---|
@@ -113,6 +118,8 @@ Firecrawl and Exa cost Produck credits, about one for each call, so their answer
 
 Each answer decides the next question: a hole with a fix leads to the fixed version, a hole without one to Exa, Exa's projects to GitHub, and the replacement back to all three. No account at any of these services is needed, only the Produck key.
 
+Two things don't go through it: PyPI, where pip gets the library itself (and the page its version and description), and GitHub's file server, for a README when the router's own route is refused.
+
 ## The page
 
 [`site/`](site/) is a small web page for a first look: type a library, watch the checks as they happen, and see what to use instead. It only looks things up; the trial runs on your own computer. `PRODUCK_API_KEY=... python3 site/server.py`, then open http://127.0.0.1:8080. It uses nothing but Python's standard library. [It is online here](https://ta-e30563ee40d84562810c938a913c7991.ecs.ap-south-1.on.aws), with limits for each visitor and for each day, so that nobody can use up the key; when the day's limit is reached, the free sources and the last known replacements take over, and the page says so.
@@ -126,11 +133,11 @@ Two of these happened for real while building it. For a whole evening GitHub's u
 | Problem | What Taster does |
 |---|---|
 | A route is refused (403) | Uses another route that answers the same question |
-| A route is busy or times out | Tries again up to three times, waiting longer each time, or as long as the service asks |
+| A route is busy or times out | Tries again up to three times, waiting longer each time, or as long as the service asks, up to a minute |
 | A long page arrives cut short | Reads the part that came |
-| Only some packages got an answer | Asks again about those only |
+| Only some packages got an answer | Asks again about the others only. A hole that is already known still counts as a no |
 | A page answer doesn't say whether the page exists | Counts as no answer, and is asked again |
-| Produck is out of credits | Reads the library's words from what pip gets, and a README straight from GitHub. OSV and GitHub cost no credits |
+| Produck is out of credits | Reads the library's words from what pip gets, and a README straight from GitHub, and says so. OSV and GitHub cost no credits |
 | No answer in the end | **Your call.** An unanswered question never becomes "add it" |
 | The clean machine is killed or runs out of memory | Stops and says that nothing is known. The library isn't blamed |
 | The search for a replacement gets no answer | The refusal stands, and Taster says that it couldn't look |
@@ -147,7 +154,7 @@ Six of the author's own projects, as copies, none of them made for this: web app
 - It only knows what OSV lists. "No known hole" is not "no hole".
 - A library that comes only as source code isn't tried, because installing it would run its setup script. That is always your call.
 - A replacement is what other projects chose, not proof that it suits you. It is a different library, so the code has to be written for it.
-- The guard reads commands. An agent that sets out to trick it can; it is there for honest mistakes.
+- The guard reads commands. An agent that sets out to trick it can; it is there for honest mistakes. A tool that only runs once, through `uvx` or `pipx run`, isn't looked at.
 
 **Similar tools:** Socket and Snyk score packages, and Dependabot and Renovate upgrade the ones you have. Taster runs the new one with your own project before it goes in, finds a replacement when it can't, and hands you the change.
 
