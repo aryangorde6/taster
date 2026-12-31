@@ -97,3 +97,18 @@ The new version, 40 runs, in [`outages.json`](outages.json) under `new_version_w
 | 2 good requests, 8 kinds of trouble | | 0 | | 12 | 4 |
 
 A replacement was called "add it" once: when every service failed once and then worked. While Firecrawl was down, the same replacement was left to a person, and while Exa, GitHub or the connection was down, Taster said that it couldn't look for one.
+
+### Once more, after the review
+
+A review found 69 mistakes in Taster. With all of them fixed, the same 40 runs again, on `0cc65be`, in [`outages.json`](outages.json) under `after_the_review`.
+
+| | Bad library let in | Refused, with the real reason | Moved to a safe version | Left to a person, or stopped | Good library finished |
+|---|---|---|---|---|---|
+| 3 bad requests, 8 kinds of trouble | **0 of 24** | 10 | 3 | 11 | |
+| 2 good requests, 8 kinds of trouble | | 0 | | 10 | 6 |
+
+**What changed:** only the runs with Firecrawl down. Taster now reads the same words from PyPI and names PyPI as the source, so both good libraries and the fixed `mistune` went in, and the replacement for `python-jose` was called "add it".
+
+**One difference in the method:** Firecrawl and Exa cost credits, so the runs where OSV or GitHub was down, or the machine was killed, shared one kept answer from each of them. In the other five kinds nothing was kept.
+
+The 16 requests to the agent were not run again after the review.

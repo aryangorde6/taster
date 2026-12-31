@@ -38,7 +38,7 @@ The same coding agent got the same 16 requests, with and without Taster. Eleven 
 | Ordinary requests finished | 5 of 5 | 5 of 5 |
 | Average time for a request | 35 s | 66 s |
 
-The numbers with Taster come from the third round. It wasn't that good at first: the first version let one of six through, the second left one good library waiting for a person, and in the third a crash stopped one ordinary request, which then ran again. All three showed mistakes in Taster, which are fixed. The rules were committed before each round, and every run is in [`measure/`](measure/README.md), those included. It is a small test with bad libraries picked on purpose, so it shows what can happen, not how often it does.
+The numbers with Taster come from the third round. It wasn't that good at first: the first version let one of six through, the second left one good library waiting for a person, and in the third a crash stopped one ordinary request, which then ran again. All three showed mistakes in Taster, which are fixed. The rules were committed before each round, and every run is in [`measure/`](measure/README.md), those included. It is a small test with bad libraries picked on purpose, so it shows what can happen, not how often it does. Since then a review found 69 more mistakes, most of them small, and they are fixed too; the 16 requests weren't run again after that, but the runs with [something broken on purpose](#when-something-goes-wrong) were.
 
 To be fair to the agent alone: it did what it was asked, and in seven of the ten cases it mentioned a known problem afterwards. In the other three (`python-jose`, `orjson`, `pdfkit`) it said nothing.
 
@@ -126,7 +126,7 @@ Two things don't go through it: PyPI, where pip gets the library itself (and the
 
 ## When something goes wrong
 
-**We broke it on purpose:** five requests, each with eight kinds of trouble, from a service that is down to the clean machine being killed halfway. In those 40 runs, **0 of 24 requests for a bad library let it in**. When Taster can't know, it asks a person or stops. An earlier round of 35 found a mistake, now fixed: a killed machine used to be blamed on the library. The runs are in [`measure/`](measure/README.md#when-things-break-1).
+**We broke it on purpose:** five requests, each with eight kinds of trouble, from a service that is down to the clean machine being killed halfway. In those 40 runs, **0 of 24 requests for a bad library let it in**. When Taster can't know, it asks a person or stops. They were run again after the last big round of fixes, with the same result for the bad ones. An earlier round of 35 found a mistake, now fixed: a killed machine used to be blamed on the library. The runs are in [`measure/`](measure/README.md#when-things-break-1).
 
 Two of these happened for real while building it. For a whole evening GitHub's usual route answered 403, because its limit is shared by everybody on the router. Later that night our Produck credits ran out in the middle of a test. Taster now does this:
 

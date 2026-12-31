@@ -9,6 +9,7 @@ import json
 import re
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -54,6 +55,9 @@ class BrokenRouter(Router):
 
 
 LOCK = threading.Lock()
+# Exa and Firecrawl cost credits. Where neither of them is broken, the runs share one kept answer.
+KEPT = Path(tempfile.gettempdir()) / "taster-outage-pages"
+FREE = ("OSV is down", "GitHub is down", "the clean machine is killed during the trial")
 
 
 def run(job: tuple[str, str, Path]) -> dict:
@@ -75,7 +79,7 @@ def run(job: tuple[str, str, Path]) -> dict:
     started = time.monotonic()
     row = {"broken": how, "request": want, "kind": REQUESTS[want]}
     try:
-        report = Taster(Project.load(root), ProduckServices(router), say, machine).consider(want)
+        report = Taster(Project.load(root), ProduckServices(router, keep=KEPT if how in FREE else None), say, machine).consider(want)
         row |= {"answer": report.verdict, "line": report.requirement, "said": report.headline,
                 "instead": f"{report.instead.name}: {report.instead.report.verdict}" if report.instead else report.instead_note}
     except (ServiceError, TrialError) as error:
