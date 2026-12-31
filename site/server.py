@@ -19,9 +19,10 @@ from urllib.parse import parse_qsl, quote
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT.parent / "src"))
 
-from taster import checks, instead
+from taster import checks, instead, npm, semver
 from taster.agent import asked_directly, own_words
 from taster.checks import ASK, BLOCK, NOTE, Finding
+from taster.kinds import JAVASCRIPT, PYTHON, Kind
 from taster.produck import ProduckServices
 from taster.router import Router
 from taster.services import LimitReached, ServiceError
@@ -43,7 +44,7 @@ VERSION = re.compile(
     r"(?:[-_.]?dev[-_.]?\d*)?(?:\+[a-z0-9]+(?:[-_.][a-z0-9]+)*)?",
     re.I | re.ASCII,
 )
-LINK = re.compile(r"https://(?:osv\.dev|github\.com|pypi\.org)(?:/[^\s\\]*)?")
+LINK = re.compile(r"https://(?:osv\.dev|github\.com|pypi\.org|www\.npmjs\.com)(?:/[^\s\\]*)?")
 QUESTIONS = {"OSV": "Known security holes", "GitHub": "Who looks after it", "Firecrawl": "What its own page says",
              "Exa": "What known projects use instead"}
 THREE = ("OSV", "GitHub", "Firecrawl")
@@ -67,33 +68,89 @@ PAID_A_DAY = {"moves": int(os.environ.get("TASTER_SEARCHES_A_DAY", "6")), "page"
 LAST_KNOWN = json.loads((ROOT / "recorded/replacements.json").read_text(encoding="utf-8"))
 
 
-def parse(query: str) -> tuple[str, str]:
-    fields = parse_qsl(query, keep_blank_values=True, strict_parsing=True, max_num_fields=1)
-    if not fields or fields[0][0] != "library":
+def parse(query: str) -> tuple[str, str] | tuple[str, str, Kind]:
+    """Keep the Python request pair. Only an explicit js selects npm."""
+    pairs = parse_qsl(query, keep_blank_values=True, strict_parsing=True, max_num_fields=2)
+    fields = dict(pairs)
+    if len(fields) != len(pairs) or set(fields) - {"library", "kind"}:
         raise ValueError
-    value = fields[0][1]
+    value = fields.get("library", "")
+    if len(value) > 100 or value != value.strip():
+        raise ValueError
+    if fields.get("kind") == "js":
+        name, _, spec = JAVASCRIPT.library(value).groups()
+        return JAVASCRIPT.key(name), "" if spec == "latest" else spec or "", JAVASCRIPT
+    if fields.get("kind", "python") != "python":
+        raise ValueError
     name, pinned, version = value.partition("==")
-    if len(value) > 100 or not NAME.fullmatch(name) or (pinned and not VERSION.fullmatch(version)):
+    if not NAME.fullmatch(name) or (pinned and not VERSION.fullmatch(version)):
         raise ValueError
     return key(name), version
 
 
-def pypi(path: str) -> dict | None:
-    """PyPI's own record, or None when there is no such thing. That is different from an unanswered question."""
-    conn = http.client.HTTPSConnection("pypi.org", timeout=SOCKET_TIMEOUT)
+def registry(kind: Kind, path: str, accept: str = "application/json") -> dict | None:
+    """Only fixed hosts. A redirect or a partial answer says nothing about the library."""
+    host = "pypi.org" if kind is PYTHON else "registry.npmjs.org"
+    conn = http.client.HTTPSConnection(host, timeout=SOCKET_TIMEOUT)
     try:
-        conn.request("GET", path, headers={"Accept": "application/json"})
+        conn.request("GET", path, headers={"Accept": accept})
         with conn.getresponse() as response:
             if response.status == 404:
                 return None
             if response.status != 200:
-                raise ServiceError("PyPI", "No metadata")
+                raise ServiceError(kind, "No metadata")
             raw = response.read(MAX_METADATA + 1)
     finally:
         conn.close()
     if len(raw) > MAX_METADATA:
-        raise ServiceError("PyPI", "Metadata too large")
-    return json.loads(raw)
+        raise ServiceError(kind, "Metadata too large")
+    data = json.loads(raw)
+    if not isinstance(data, dict):
+        raise ServiceError(kind, "Invalid metadata")
+    return data
+
+
+def pypi(path: str) -> dict | None:
+    return registry(PYTHON, path)
+
+
+def npm_metadata(name: str, spec: str) -> Package | None:
+    """The compact index has deprecation notices. Read the full record only for the chosen release."""
+    path = "/" + quote(name, safe="@")
+    data = registry(JAVASCRIPT, path, "application/vnd.npm.install-v1+json")
+    if data is None:
+        return None
+    if data.get("name") != name or not isinstance(data.get("versions"), dict):
+        raise ServiceError("npm", "Invalid version list")
+    versions = data["versions"]
+    latest = data.get("dist-tags", {}).get("latest")
+    if not spec or spec == "latest":
+        version = latest
+    elif spec in versions:
+        version = spec
+    else:
+        matches = (v for v in versions if semver.exact(v) and semver.admits(spec, v))
+        version = max(matches, key=semver.order, default=None)
+    if not version or version not in versions:
+        if not spec and versions:
+            raise ServiceError("npm", "No latest release")
+        return None
+    if len(version) > 100 or not semver.exact(version):
+        raise ServiceError("npm", "Invalid release")
+    package = Package(name, version, kind=JAVASCRIPT, deprecated=str(versions[version].get("deprecated") or ""))
+    try:
+        record = registry(JAVASCRIPT, f"{path}/{quote(version, safe='')}")
+        if not record or record.get("name") != name or record.get("version") != version:
+            raise ServiceError("npm", "Missing release record")
+    except (ServiceError, OSError, http.client.HTTPException, ValueError):
+        # Keep a known deprecation or hole even when the links aren't available.
+        return package
+    return npm.metadata(record, package)
+
+
+def release(kind, name, version, deadline, pool):
+    read = npm_metadata if kind is JAVASCRIPT else metadata
+    return pool.submit(read, name, version).result(timeout=max(0, deadline - time.monotonic()))
 
 
 def metadata(name: str, version: str) -> Package | None:
@@ -209,8 +266,8 @@ def check(source, package, services, page, deadline, about):
         return failed(source, start, page, about=about)
 
 
-def answer(name, version, steps):
-    verdict, reason = "no known problem", f"All three sources answered without flagging a problem for {name}=={version}."
+def answer(name, version, steps, kind=PYTHON):
+    verdict, reason = "no known problem", f"All three sources answered without flagging a problem for {kind.pin(name, version)}."
     # A known hole is a no, whatever else is unknown. Without one, a missing answer is a question.
     steps = sorted(steps, key=lambda s: s["ok"])
     for level, result in ((BLOCK, "refuse"), (ASK, "ask")):
@@ -218,47 +275,52 @@ def answer(name, version, steps):
         if issue:
             verdict, reason = result, issue["text"]
             break
-    return {"type": "answer", "library": name, "version": version, "verdict": verdict,
+    return {"type": "answer", "library": name, "version": version, "verdict": verdict, "kind": "js" if kind is JAVASCRIPT else "python",
             "headline": reason, "instead": None}
 
 
-def lookup(name, version, pool):
+def lookup(name, version, pool, kind=PYTHON):
     start = time.monotonic()
     deadline = start + DEADLINE
-    page = f"https://pypi.org/project/{name}/"
+    page = kind.page(name)
+    # npm needs two reads. Overlap them with route discovery inside the same 20 seconds.
+    connection = pool.submit(connect, deadline) if kind is JAVASCRIPT else None
     try:
-        package = pool.submit(metadata, name, version).result(timeout=DEADLINE)
+        package = release(kind, name, version, deadline, pool)
     except Exception:
-        result = failed("PyPI", start, page)
+        result = failed(kind.value, start, page)
         yield result
-        yield answer(name, version, [result])
+        yield answer(name, version, [result], kind)
         return
     if package is None:
-        reason = f"PyPI has no release for {name}=={version}." if version else f"PyPI lists no library called {name}, or nothing of it was ever published."
-        result = step("PyPI", start, True, [Finding(BLOCK, "PyPI", reason)], page)
+        reason = f"{kind} has no release for {kind.pin(name, version)}." if version else f"{kind} lists no library called {name}, or nothing of it was ever published."
+        result = step(kind.value, start, True, [Finding(BLOCK, kind.value, reason)], page)
         yield result
-        yield answer(name, version, [result])
+        yield answer(name, version, [result], kind)
         return
 
-    page += package.version + "/"
+    page = kind.page(name, package.version)
     steps = []
-    if package.yanked:
-        steps.append(step("PyPI", start, True, checks.withdrawn(package), page))
+    if notice := checks.withdrawn(package):
+        steps.append(step(kind.value, start, True, notice, page))
         yield steps[-1]
     started = time.monotonic()
+    services = None
     try:
-        services = pool.submit(connect, deadline).result(timeout=max(0, deadline - started))
+        services = (connection or pool.submit(connect, deadline)).result(timeout=max(0, deadline - started))
+        services.kind = kind
     except Exception:
         for source in THREE:
             steps.append(failed(source, started, page, "Taster couldn't connect to Produck to run the checks."))
             yield steps[-1]
     else:
         steps += yield from three(package, services, page, deadline, pool)
-    result = answer(name, package.version, steps)
+    result = answer(name, package.version, steps, kind)
     if result["verdict"] == "refuse":
         yield {**result, "type": "verdict"}  # on the screen at once, while something better is looked for
         try:
-            result["instead"] = yield from better(package, steps, services, start + REPLACEMENT_DEADLINE, pool)
+            result["instead"] = yield from better(package, steps, services, start + REPLACEMENT_DEADLINE, pool,
+                                                  latest=kind is JAVASCRIPT and not version)
         except Exception:
             # The refusal stands; only the suggestion is missing.
             yield failed("Exa", time.monotonic(), "https://github.com", "The search for a replacement stopped before it was done.")
@@ -282,56 +344,93 @@ def three(package, services, page, deadline, pool, about=""):
     return steps
 
 
-def better(package, steps, services, deadline, pool):
-    """A fixed release of the same library, or what known projects moved to. Checked the same way, never tried here."""
-    blocks = [f for s in steps for f in s["findings"] if f["level"] == BLOCK]
-    name, projects, own = package.name, [], None
-    if not all(f["fixed_in"] for f in blocks):
-        start = time.monotonic()
-        try:
-            moves = instead.read(name, pool.submit(services.moves, name).result(timeout=deadline - start))
-            records = pool.submit(services.repositories, [m.project for m in moves]).result(timeout=deadline - time.monotonic())
-            options, own = instead.rank(moves, records)
-            text = ""
-        except Exception:
-            last = LAST_KNOWN["found"].get(name)
-            if not last:
-                yield failed("Exa", start, "https://github.com", "The search for a replacement gave no answer.")
-                return None
-            # The search is an older one, and says so. The replacement itself is still checked now.
-            options = [instead.Option(last["name"], tuple(last["projects"]))]
-            text = f"The search gives no answer right now. On {LAST_KNOWN['as_of']}: "
-        if not options:
-            text = f"No library that {instead.PROJECTS} known projects moved to was found"
-            if own:
-                text = f"{len(own.projects)} known projects went back to Python's own tools, {own.projects[0]['name']} among them"
-            yield step("Exa", start, True, [Finding(NOTE, "Exa", text, own.projects[0]["link"] if own else "")], "https://github.com")
+def moved_to(package, services, deadline, pool):
+    """Look up merged changes, keeping dated evidence separate for each registry."""
+    start = time.monotonic()
+    kind, name = package.kind, package.name
+    own, text, version = None, "", ""
+    try:
+        search = services.moves
+        if kind is JAVASCRIPT and not package.deprecated:
+            search = getattr(services, "vulnerable_moves", search)
+        hits = pool.submit(search, name).result(timeout=deadline - start)
+        moves = instead.read(name, hits, kind)
+        records = pool.submit(services.repositories, [m.project for m in moves]).result(timeout=deadline - time.monotonic()) if moves else []
+        options, own = instead.rank(moves, records, kind)
+    except Exception as problem:
+        last = LAST_KNOWN[kind].get(name)
+        if last is None:
+            yield failed("Exa", start, "https://github.com", "The search for a replacement gave no answer.")
             return None
-        name, projects = options[0].name, list(options[0].projects)
-        text += f"{len(projects)} known projects moved to {name}, {projects[0]['name']} among them"
-        yield step("Exa", start, True, [Finding(NOTE, "Exa", text, projects[0]["link"])], "https://github.com")
-    found = pool.submit(metadata, key(name), "").result(timeout=deadline - time.monotonic())
-    if found and not projects:
-        need = max((f["fixed_in"] for f in blocks), key=order)
-        if order(found.version) < order(need):  # the newest stable release can be older than the fix for a preview
-            found = pool.submit(metadata, key(name), need).result(timeout=deadline - time.monotonic())
-    if found is None or found.yanked or found.pin == package.pin:
+        options = [instead.Option(last["name"], tuple(last["projects"]))] if last else []
+        version = last.get("version", "")
+        why = "The search limit has been reached." if isinstance(problem, LimitReached) else "The search gives no answer right now."
+        text = f"{why} On {LAST_KNOWN['as_of']}: "
+    if not options:
+        text += f"No library that {instead.PROJECTS} known projects moved to was found"
+        if own:
+            text = f"{len(own.projects)} known projects went back to {kind.own} tools, {own.projects[0]['name']} among them"
+        yield step("Exa", start, True, [Finding(NOTE, "Exa", text, own.projects[0]["link"] if own else "")], "https://github.com")
         return None
-    page = f"https://pypi.org/project/{found.name}/{found.version}/"
-    result = answer(found.name, found.version, (yield from three(found, services, page, deadline, pool, about=found.pin)))
+    name, projects = options[0].name, list(options[0].projects)
+    text += f"{len(projects)} known projects moved to {name}, {projects[0]['name']} among them"
+    yield step("Exa", start, True, [Finding(NOTE, "Exa", text, projects[0]["link"])], "https://github.com")
+    return name, version, projects
+
+
+def newer(package, blocks, deadline, pool, latest):
+    """A fix in an advisory may never have been published on npm."""
+    kind, name = package.kind, package.name
+    if any(not f["fixed_in"] for f in blocks) and not package.deprecated:
+        return None
+    found = package if latest else release(kind, name, "", deadline, pool)
+    need = max((f["fixed_in"] for f in blocks if f["fixed_in"]), key=kind.order, default="")
+    if found and need and kind.order(found.version) < kind.order(need):
+        found = release(kind, name, need, deadline, pool)
+    if found and not checks.withdrawn(found) and kind.order(found.version) > kind.order(package.version):
+        return found
+    return None
+
+
+def better(package, steps, services, deadline, pool, latest=False):
+    """A fixed release or a replacement. Check it again even when the search was recorded."""
+    blocks = [f for s in steps for f in s["findings"] if f["level"] == BLOCK]
+    kind, projects = package.kind, []
+    start = time.monotonic()
+    found = newer(package, blocks, deadline, pool, latest)
+    if not found:
+        if all(f["fixed_in"] for f in blocks):
+            if kind is PYTHON:
+                return None
+            note = Finding(NOTE, "npm", "The listed fix isn't available as a newer, supported release on npm.")
+            yield step("npm", start, True, [note], kind.page(package.name))
+        move = yield from moved_to(package, services, deadline, pool)
+        if not move:
+            return None
+        name, version, projects = move
+        found = release(kind, kind.key(name), version, deadline, pool)
+    if not found or checks.withdrawn(found) or found.pin == package.pin or services is None:
+        return None
+    page = kind.page(found.name, found.version)
+    checked = yield from three(found, services, page, deadline, pool, about=found.pin)
+    result = answer(found.name, found.version, checked, kind)
     if result["verdict"] == "refuse":
         return None
     sure = result["verdict"] == "no known problem"
-    why = "The hole is fixed in this release. " if not projects else ""
+    why = ""
+    if not projects:
+        why = "npm does not mark this release as deprecated. " if package.deprecated else "The hole is fixed in this release. "
     why += "None of the checks found a problem with it." if sure else result["headline"]
     return {"library": found.name, "version": found.version, "sure": sure, "why": why, "link": page,
-            "projects": [{"name": p["name"], "stars": p["stars"], "link": p["link"]} for p in projects[:5]]}
+            "projects": [{"name": p["name"], "stars": p.get("stars"), "link": p["link"]} for p in projects[:5]
+                         if LINK.fullmatch(p["link"])]}
 
 
 class Run:
     """One producer, even if several browsers ask about the same release at once."""
 
-    def __init__(self):
+    def __init__(self, kind=PYTHON):
+        self.kind = kind
         self.changed = threading.Condition()
         self.events = []
         self.finished = None
@@ -348,11 +447,11 @@ class Run:
 
     def produce(self, request, pool):
         try:
-            for event in lookup(*request, pool):
+            for event in lookup(*request, pool, self.kind):
                 self.publish(event)
         except Exception:
             self.keep = AGAIN
-            self.publish(answer(*request, [failed("Taster", time.monotonic(), "")]))
+            self.publish(answer(*request, [failed("Taster", time.monotonic(), "")], self.kind))
 
     def __iter__(self):
         pos, patience = 0, DEADLINE + 1
@@ -408,8 +507,8 @@ class Server(ThreadingHTTPServer):
             if sum(r.finished is None for r in self.runs.values()) >= CONCURRENT:
                 return 503
             self.starts.append((time.monotonic(), visitor))
-            run = self.runs[request] = Run()
-            threading.Thread(target=run.produce, args=(request, self.pool), daemon=True).start()
+            run = self.runs[request] = Run(*request[2:])
+            threading.Thread(target=run.produce, args=(request[:2], self.pool), daemon=True).start()
             return run
 
     def handle_error(self, request, client_address):

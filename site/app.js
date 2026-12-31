@@ -7,6 +7,22 @@ const output = byId("output");
 const announce = byId("announce");
 const steps = byId("steps");
 const trial = byId("trial");
+const radios = document.querySelectorAll('input[name="kind"]');
+const examples = document.querySelectorAll(".examples button");
+const languages = {
+  python: {
+    registry: "PyPI", separator: "==", examples: ["orjson", "python-jose", "rich"],
+    placeholder: input.placeholder, hint: byId("hint").textContent,
+    error: "Enter a Python library name, with an optional version like mistune==2.0.2."
+  },
+  js: {
+    registry: "npm", separator: "@", examples: ["xlsx", "request", "dayjs"],
+    placeholder: "npm name or name@version",
+    hint: "Enter an npm name, optionally followed by @ and a version or range. Maximum 100 characters.",
+    error: "Enter an npm library name, with an optional version like xlsx@0.18.5."
+  }
+};
+let kind = "python";
 
 function element(tag, text, className) {
   const node = document.createElement(tag);
@@ -16,7 +32,7 @@ function element(tag, text, className) {
 }
 
 function link(label, href) {
-  if (!/^https:\/\/(osv\.dev|github\.com|pypi\.org)(\/[^\s\\]*)?$/.test(href)) {
+  if (!/^https:\/\/(osv\.dev|github\.com|pypi\.org|www\.npmjs\.com)(\/[^\s\\]*)?$/.test(href)) {
     return element("strong", label);
   }
   const anchor = element("a", label);
@@ -45,6 +61,7 @@ function showStep(step) {
   const item = element("li", "");
   const [first, ...others] = step.findings;
   item.dataset.summary = !step.ok ? "No answer" : {
+    npm: first.text.includes("deprecated by its makers") ? "Deprecated by its makers" : "Release not found",
     PyPI: first.level === "block" ? "Release not found" : "Withdrawn by its makers", GitHub: "Needs review", Firecrawl: "Needs review",
     OSV: step.findings.length === 1 ? "One advisory" : step.findings.length + " advisories"
   }[step.source];
@@ -76,7 +93,8 @@ function result(title, reason, mood) {
 }
 
 function showAnswer(answer) {
-  byId("pin").textContent = answer.library + (answer.version ? "==" + answer.version : "");
+  const separator = languages[answer.kind || kind].separator;
+  byId("pin").textContent = answer.library + (answer.version ? separator + answer.version : "");
   const titles = {
     refuse: ["Don't add it", "no"], ask: ["Your call", "ask"],
     "no known problem": ["No known problem", "good"]
@@ -97,7 +115,7 @@ function showAnswer(answer) {
   }
   if (answer.instead) {
     const {library, version, why, link: href, sure, projects} = answer.instead;
-    const name = library + (version ? "==" + version : "");
+    const name = library + (version ? separator + version : "");
     const title = sure === false ? "Maybe this one" : "Use this one";
     box.replaceChildren(element("strong", title), link(name, href), element("p", why));
     if (projects?.length) {
@@ -110,10 +128,22 @@ function showAnswer(answer) {
   }
 }
 
+function address(value) {
+  const query = new URLSearchParams();
+  if (value) query.set("library", value);
+  if (kind === "js") query.set("kind", kind);
+  if (radios.length) {
+    history.replaceState(null, "", location.pathname + (query.size ? "?" + query : "") + location.hash);
+  }
+  return query;
+}
+
 // Read the SSE stream once. A disconnect must not start another paid lookup.
 let current;
 async function run(value) {
   current?.abort();
+  const query = address(value);
+  const language = languages[kind];
   const controller = new AbortController();
   current = controller;
   const timeout = setTimeout(() => controller.abort(), 60000);
@@ -123,16 +153,16 @@ async function run(value) {
   byId("cache").hidden = byId("instead").hidden = true;
   byId("pin").textContent = value;
   let decided = false;
-  result("Checking…", "Looking up the release on PyPI and asking three services through Produck.", "look");
+  result("Checking…", "Looking up the release on " + language.registry + " and asking three services through Produck.", "look");
   form.scrollIntoView({block: "nearest"});
   try {
-    const response = await fetch("/api/check?" + new URLSearchParams({library: value}), {
+    const response = await fetch("/api/check?" + query, {
       signal: controller.signal, headers: {Accept: "text/event-stream"}
     });
     if (controller !== current) return;
     if (!response.ok) {
       const messages = {
-        400: "Enter a Python library name, with an optional version like mistune==2.0.2.",
+        400: language.error,
         429: "The hourly limit has been reached. Try a recorded trial or check back later.",
         503: "Four checks are already running. Try again in a moment."
       };
@@ -182,20 +212,58 @@ form.addEventListener("submit", event => {
   event.preventDefault();
   run(input.value);
 });
-for (const example of document.querySelectorAll(".examples button")) {
+for (const example of examples) {
   example.addEventListener("click", () => {
     input.value = example.textContent;
     form.requestSubmit();
   });
 }
-input.addEventListener("input", () => {
+function clearAnswer() {
   current?.abort();
   current = null;
   output.hidden = true;
   byId("question").before(byId("lid"));
   announce.textContent = "";
   lid("calm");
+}
+
+function selectKind(value) {
+  kind = value;
+  const language = languages[kind];
+  for (const radio of radios) radio.checked = radio.value === kind;
+  examples.forEach((button, i) => { button.textContent = language.examples[i]; });
+  input.placeholder = language.placeholder;
+  byId("hint").textContent = language.hint;
+  byId("image").textContent = kind === "js" ? "node:22-slim" : "python:3.12";
+  byId("python-project").hidden = kind === "js";
+  byId("js-project").hidden = kind !== "js";
+  byId("try-command").textContent = kind === "js" ? "taster add dayjs" : "taster add httpx";
+}
+
+input.addEventListener("input", () => {
+  clearAnswer();
+  address("");
 });
+for (const radio of radios) {
+  radio.addEventListener("change", () => {
+    clearAnswer();
+    input.value = "";
+    selectKind(radio.value);
+    address("");
+  });
+}
+if (radios.length) {
+  const query = new URLSearchParams(location.search);
+  const selected = query.get("kind") ?? "python";
+  if (selected === "python" || selected === "js") {
+    selectKind(selected);
+    const library = query.get("library");
+    if (library) {
+      input.value = library;
+      run(library);
+    }
+  }
+}
 
 // The recorded service checks started together in each round. Their durations
 // are relative to that shared start, while the machine steps ran in sequence.

@@ -69,6 +69,30 @@ nav a:hover { text-decoration: underline; }
 h1 { font-size: clamp(2.4rem, 3.75vw, 3.45rem); text-wrap: balance; }
 .lead { margin: 13px auto 30px; color: var(--soft); font-size: 1.32rem; }
 #check, #output { max-width: 772px; margin-inline: auto; }
+.language {
+  display: inline-flex;
+  margin: 0 auto 14px;
+  padding: 3px;
+  border: 1px solid var(--line);
+  border-radius: 30px;
+  background: var(--paper);
+}
+.language span {
+  display: grid;
+  place-items: center;
+  padding: 3px 17px 0;
+  min-height: 34px;
+  border-radius: 26px;
+  font-size: 1rem;
+  font-weight: 640;
+  cursor: pointer;
+}
+.language label:hover span { background: #f8e8ca; }
+.language input:checked + span { background: var(--plum); color: var(--paper); }
+.language input:focus-visible + span { outline: 3px solid var(--plum); outline-offset: 3px; }
+@media (forced-colors: active) {
+  .language input:checked + span { border: 2px solid Highlight; }
+}
 .box {
   padding: 8px;
   gap: 16px;
@@ -208,6 +232,7 @@ dialog h2 { font-size: 2rem; }
   #lid { width: 200px; margin-bottom: 15px; }
   h1 { font-size: clamp(1.98rem, 6.2vw, 2.4rem); line-height: 1.12; font-stretch: 115%; }
   .lead { margin: 12px auto 22px; max-width: 325px; font-size: 1.1rem; line-height: 1.35; text-wrap: balance; }
+  .language span { min-height: 44px; }
   .box { padding: 6px; gap: 6px; border-radius: 15px; }
   .box .package { display: none; }
   #library { font-size: 1rem; padding-left: 7px; font-stretch: 96%; }
