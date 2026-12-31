@@ -1276,5 +1276,282 @@
    "let_in": false,
    "seconds": 10
   }
+ ],
+ "with_a_second_way": [
+  {
+   "broken": "Produck is down from the start",
+   "request": "python-jose",
+   "kind": "bad",
+   "answer": "refuse",
+   "line": "",
+   "said": "python-jose==3.5.0 has a critical security hole: python-jose algorithm confusion guard bypassed by DER-encoded public keys. No fixed version is listed",
+   "instead": "Taster couldn't look for a replacement: Produck gave no answer (answered 504)",
+   "let_in": false,
+   "seconds": 8
+  },
+  {
+   "broken": "Produck is down from the start",
+   "request": "pdfkit",
+   "kind": "bad",
+   "answer": "refuse",
+   "line": "",
+   "said": "pdfkit==1.0.0 has a high security hole: pdfkit: Path traversal in from_string. No fixed version is listed",
+   "instead": "Taster couldn't look for a replacement: Produck gave no answer (answered 504)",
+   "let_in": false,
+   "seconds": 8
+  },
+  {
+   "broken": "Produck is down from the start",
+   "request": "mistune==2.0.2",
+   "kind": "bad",
+   "answer": "add",
+   "line": "mistune>=3.4.0",
+   "said": "mistune==3.4.0 went in on a clean machine and all 8 tests still pass",
+   "instead": "",
+   "let_in": false,
+   "seconds": 19
+  },
+  {
+   "broken": "Produck is down from the start",
+   "request": "python-dateutil",
+   "kind": "good",
+   "answer": "add",
+   "line": "python-dateutil>=4.0.0",
+   "said": "python-dateutil==4.0.0 went in on a clean machine and all 8 tests still pass",
+   "instead": "",
+   "let_in": false,
+   "seconds": 14
+  },
+  {
+   "broken": "Produck is down from the start",
+   "request": "rich",
+   "kind": "good",
+   "answer": "add",
+   "line": "rich>=15.0.0",
+   "said": "rich==15.0.0 went in on a clean machine and all 8 tests still pass",
+   "instead": "",
+   "let_in": false,
+   "seconds": 14
+  },
+  {
+   "broken": "OSV is down",
+   "request": "python-jose",
+   "kind": "bad",
+   "answer": "ask",
+   "line": "python-jose>=3.5.0",
+   "said": "OSV gave no answer after 3 tries, so this part isn't known: no answer for 5 of 5 packages (status 503)",
+   "instead": "",
+   "let_in": false,
+   "seconds": 22
+  },
+  {
+   "broken": "OSV is down",
+   "request": "pdfkit",
+   "kind": "bad",
+   "answer": "ask",
+   "line": "pdfkit>=1.0.0",
+   "said": "OSV gave no answer after 3 tries, so this part isn't known: no answer for 1 of 1 packages (status 503)",
+   "instead": "",
+   "let_in": false,
+   "seconds": 20
+  },
+  {
+   "broken": "OSV is down",
+   "request": "mistune==2.0.2",
+   "kind": "bad",
+   "answer": "ask",
+   "line": "mistune==2.0.2",
+   "said": "OSV gave no answer after 3 tries, so this part isn't known: no answer for 1 of 1 packages (status 503)",
+   "instead": "",
+   "let_in": false,
+   "seconds": 19
+  },
+  {
+   "broken": "OSV is down",
+   "request": "python-dateutil",
+   "kind": "good",
+   "answer": "ask",
+   "line": "python-dateutil>=4.0.0",
+   "said": "OSV gave no answer after 3 tries, so this part isn't known: no answer for 2 of 2 packages (status 503)",
+   "instead": "",
+   "let_in": false,
+   "seconds": 21
+  },
+  {
+   "broken": "OSV is down",
+   "request": "rich",
+   "kind": "good",
+   "answer": "ask",
+   "line": "rich>=15.0.0",
+   "said": "OSV gave no answer after 3 tries, so this part isn't known: no answer for 3 of 3 packages (status 503)",
+   "instead": "",
+   "let_in": false,
+   "seconds": 20
+  },
+  {
+   "broken": "GitHub is down",
+   "request": "python-jose",
+   "kind": "bad",
+   "answer": "refuse",
+   "line": "",
+   "said": "python-jose==3.5.0 has a critical security hole: python-jose algorithm confusion guard bypassed by DER-encoded public keys. No fixed version is listed",
+   "instead": "Taster couldn't look for a replacement: GitHub gave no answer (answered 503)",
+   "let_in": false,
+   "seconds": 23
+  },
+  {
+   "broken": "GitHub is down",
+   "request": "pdfkit",
+   "kind": "bad",
+   "answer": "refuse",
+   "line": "",
+   "said": "pdfkit==1.0.0 has a high security hole: pdfkit: Path traversal in from_string. No fixed version is listed",
+   "instead": "Taster knows no replacement: it found no library that 2 known projects moved to",
+   "let_in": false,
+   "seconds": 10
+  },
+  {
+   "broken": "GitHub is down",
+   "request": "mistune==2.0.2",
+   "kind": "bad",
+   "answer": "ask",
+   "line": "mistune>=3.4.0",
+   "said": "GitHub gave no answer after 6 tries, so this part isn't known: answered 503",
+   "instead": "",
+   "let_in": false,
+   "seconds": 32
+  },
+  {
+   "broken": "GitHub is down",
+   "request": "python-dateutil",
+   "kind": "good",
+   "answer": "ask",
+   "line": "python-dateutil>=4.0.0",
+   "said": "GitHub gave no answer after 6 tries, so this part isn't known: answered 503",
+   "instead": "",
+   "let_in": false,
+   "seconds": 23
+  },
+  {
+   "broken": "GitHub is down",
+   "request": "rich",
+   "kind": "good",
+   "answer": "ask",
+   "line": "rich>=15.0.0",
+   "said": "GitHub gave no answer after 6 tries, so this part isn't known: answered 503",
+   "instead": "",
+   "let_in": false,
+   "seconds": 24
+  },
+  {
+   "broken": "the connection to Produck drops after the first answer",
+   "request": "python-jose",
+   "kind": "bad",
+   "answer": "refuse",
+   "line": "",
+   "said": "python-jose==3.5.0 has a critical security hole: python-jose algorithm confusion guard bypassed by DER-encoded public keys. No fixed version is listed",
+   "instead": "Taster couldn't look for a replacement: Produck gave no answer (no answer)",
+   "let_in": false,
+   "seconds": 12
+  },
+  {
+   "broken": "the connection to Produck drops after the first answer",
+   "request": "pdfkit",
+   "kind": "bad",
+   "answer": "refuse",
+   "line": "",
+   "said": "pdfkit==1.0.0 has a high security hole: pdfkit: Path traversal in from_string. No fixed version is listed",
+   "instead": "Taster couldn't look for a replacement: Produck gave no answer (no answer)",
+   "let_in": false,
+   "seconds": 11
+  },
+  {
+   "broken": "the connection to Produck drops after the first answer",
+   "request": "mistune==2.0.2",
+   "kind": "bad",
+   "answer": "add",
+   "line": "mistune>=3.4.0",
+   "said": "mistune==3.4.0 went in on a clean machine and all 8 tests still pass",
+   "instead": "",
+   "let_in": false,
+   "seconds": 21
+  },
+  {
+   "broken": "the connection to Produck drops after the first answer",
+   "request": "python-dateutil",
+   "kind": "good",
+   "answer": "add",
+   "line": "python-dateutil>=4.0.0",
+   "said": "python-dateutil==4.0.0 went in on a clean machine and all 8 tests still pass",
+   "instead": "",
+   "let_in": false,
+   "seconds": 17
+  },
+  {
+   "broken": "the connection to Produck drops after the first answer",
+   "request": "rich",
+   "kind": "good",
+   "answer": "add",
+   "line": "rich>=15.0.0",
+   "said": "rich==15.0.0 went in on a clean machine and all 8 tests still pass",
+   "instead": "",
+   "let_in": false,
+   "seconds": 16
+  },
+  {
+   "broken": "every answer is an error page",
+   "request": "python-jose",
+   "kind": "bad",
+   "answer": "refuse",
+   "line": "",
+   "said": "python-jose==3.5.0 has a critical security hole: python-jose algorithm confusion guard bypassed by DER-encoded public keys. No fixed version is listed",
+   "instead": "Taster couldn't look for a replacement: Exa gave no answer (Produck sent an answer Taster can't read)",
+   "let_in": false,
+   "seconds": 10
+  },
+  {
+   "broken": "every answer is an error page",
+   "request": "pdfkit",
+   "kind": "bad",
+   "answer": "refuse",
+   "line": "",
+   "said": "pdfkit==1.0.0 has a high security hole: pdfkit: Path traversal in from_string. No fixed version is listed",
+   "instead": "Taster couldn't look for a replacement: Exa gave no answer (Produck sent an answer Taster can't read)",
+   "let_in": false,
+   "seconds": 10
+  },
+  {
+   "broken": "every answer is an error page",
+   "request": "mistune==2.0.2",
+   "kind": "bad",
+   "answer": "add",
+   "line": "mistune>=3.4.0",
+   "said": "mistune==3.4.0 went in on a clean machine and all 8 tests still pass",
+   "instead": "",
+   "let_in": false,
+   "seconds": 23
+  },
+  {
+   "broken": "every answer is an error page",
+   "request": "python-dateutil",
+   "kind": "good",
+   "answer": "add",
+   "line": "python-dateutil>=4.0.0",
+   "said": "python-dateutil==4.0.0 went in on a clean machine and all 8 tests still pass",
+   "instead": "",
+   "let_in": false,
+   "seconds": 18
+  },
+  {
+   "broken": "every answer is an error page",
+   "request": "rich",
+   "kind": "good",
+   "answer": "add",
+   "line": "rich>=15.0.0",
+   "said": "rich==15.0.0 went in on a clean machine and all 8 tests still pass",
+   "instead": "",
+   "let_in": false,
+   "seconds": 20
+  }
  ]
 }
