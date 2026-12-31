@@ -17,6 +17,14 @@ def no_internet(monkeypatch):
     monkeypatch.setattr(direct, "_ask", nobody)
 
 
+@pytest.fixture(autouse=True)
+def git_name(monkeypatch):
+    """Tests that commit work on a computer where git doesn't know anybody yet, such as GitHub's."""
+    for who in ("AUTHOR", "COMMITTER"):
+        monkeypatch.setenv(f"GIT_{who}_NAME", "t")
+        monkeypatch.setenv(f"GIT_{who}_EMAIL", "t@example.com")
+
+
 def make_wheel(name: str, version: str, files: dict[str, str]) -> bytes:
     """A wheel built by hand, so tests can use a badly behaved package that exists nowhere else."""
     info = f"{name}-{version}.dist-info"
