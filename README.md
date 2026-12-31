@@ -2,7 +2,7 @@
 
 **Your coding agent wants to add a library. Taster tries it first.**
 
-**Try it now, nothing to install: [the live page](https://ta-e30563ee40d84562810c938a913c7991.ecs.ap-south-1.on.aws).** Type `orjson` or `python-jose`.
+**Try it now, nothing to install: [the live page](https://ta-e30563ee40d84562810c938a913c7991.ecs.ap-south-1.on.aws).** Type `orjson` or `python-jose`, or switch to JavaScript and [look at `request`](https://ta-e30563ee40d84562810c938a913c7991.ecs.ap-south-1.on.aws/?library=request&kind=js).
 
 Like a king's food taster: it checks the library, runs it on a clean machine next to your project, and then opens a pull request. When it has to say no, it finds out what other projects use instead, and tries that.
 
@@ -142,7 +142,7 @@ Three things don't go through it: PyPI and npm, where the library itself comes f
 
 ## The page
 
-[`site/`](site/) is a small web page for a first look: type a library, watch the checks as they happen, and see what to use instead. It only looks things up; the trial runs on your own computer. `PRODUCK_API_KEY=... python3 site/server.py`, then open http://127.0.0.1:8080. It uses nothing but Python's standard library. [It is online here](https://ta-e30563ee40d84562810c938a913c7991.ecs.ap-south-1.on.aws), with limits for each visitor and for each day, so that nobody can use up the key; when the day's limit is reached, the free sources and the last known replacements take over, and the page says so.
+[`site/`](site/) is a small web page for a first look: choose Python or JavaScript, type a library, watch the checks as they happen, and see what to use instead. It only looks things up; the trial runs on your own computer. `PRODUCK_API_KEY=... python3 site/server.py`, then open http://127.0.0.1:8080. It uses nothing but Python's standard library. [It is online here](https://ta-e30563ee40d84562810c938a913c7991.ecs.ap-south-1.on.aws), with limits for each visitor and for each day, so that nobody can use up the key; when the day's limit is reached, the free sources and the last known replacements take over, and the page says so.
 
 ## When something goes wrong
 
@@ -177,7 +177,7 @@ Later, four JavaScript projects of the same author, 29 to 87 tests: all four ins
 - It only knows what OSV lists. "No known hole" is not "no hole".
 - A library that comes only as source code isn't tried, because installing it would run its setup script. That is always your call.
 - A replacement is what other projects chose, not proof that it suits you. It is a different library, so the code has to be written for it.
-- The guard reads commands. An agent that sets out to trick it can; it is there for honest mistakes. A tool that only runs once, through `uvx`, `pipx run` or `npx`, isn't looked at.
+- The guard reads commands. An agent that sets out to trick it can; it is there for honest mistakes. A tool that only runs once, through `uvx`, `pipx run`, `npx`, `pnpm dlx` or `bunx`, isn't looked at.
 - The numbers above are from Python projects. JavaScript came later, and was tried on real libraries but not measured the same way.
 
 **Similar tools:** Socket and Snyk score packages, and Dependabot and Renovate upgrade the ones you have. Taster runs the new one with your own project before it goes in, finds a replacement when it can't, and hands you the change.
