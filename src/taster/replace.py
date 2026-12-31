@@ -6,11 +6,12 @@ import json
 import re
 import shlex
 import tempfile
+import time
 from dataclasses import replace
 from pathlib import Path
 
 from . import coder, inventory, pull
-from .agent import ADD, ASK_PERSON, Instead, Report, Taster
+from .agent import ADD, ASK_PERSON, Event, Instead, Report, Taster
 from .checks import BLOCK, NOTE
 from .kinds import JAVASCRIPT
 from .project import Project, ProjectError
@@ -93,7 +94,8 @@ def _fresh(machine, project, files, changed, checked, previous, main):
     deleted = sorted(changed - files.keys())
     if deleted and not machine._run("rm -- " + shlex.join(deleted)).ok:
         raise TrialError("couldn't remove old source files on the clean machine")
-    updates = {name: files[name] for name in changed if name in files}
+    # The npm machine reads the project file again whenever something is loaded.
+    updates = {name: files[name] for name in changed | {project.manifest} if name in files}
     machine.load(replace(project, snapshot=_snapshot(updates)))
     return machine.test(project.test), lock, len(before - after), len(after - before)
 
@@ -120,7 +122,11 @@ def _evidence(old, main, before, after, count, removed, added, notes):
     return result + "\n     May behave differently: " + note, body
 
 
-def run(project, args, services):
+def _tests(step):
+    return f"{step.passed} passed, {len(step.failed)} failed" if step.passed is not None else "passed" if step.ok else "failed"
+
+
+def run(project, args, services, say=lambda event: None):
     kind = project.kind
     for name in (args.library, args.choice):
         if name is not None and kind.library(name)[1] != name:
@@ -138,7 +144,7 @@ def run(project, args, services):
             or project.lock and project.lock not in project.files() or pull._git(project.root, "rev-parse", "HEAD") != base):
         raise ProjectError("commit the project file and lock file first")
     project = inventory.include_extras(project, {kind.key(old)})
-    taster = Taster(project, services())
+    taster = Taster(project, services(), say)
     with taster.machine() as machine:
         machine.load(project)
         if not machine.install_project(project.install).ok:
@@ -150,6 +156,7 @@ def run(project, args, services):
         if kind is JAVASCRIPT:
             packages[0] = machine.record(packages[0])
         before = machine.test(project.test)
+        say(Event("Your tests as they are now", before.ok, before.seconds, _tests(before)))
         result = _choose(taster, machine, packages[0], packages, before, args.choice)
         if isinstance(result, tuple):
             return result
@@ -167,9 +174,12 @@ def run(project, args, services):
         trial = replace(project, install=updated.install)
         retry = None
         for _ in range(2):
+            start = time.monotonic()
             edited, changed, notes = coder.edit(root, files, old, modules, main, args.agent, retry)
+            say(Event(f"Your agent moved the code to {main.name}", True, time.monotonic() - start, ", ".join(sorted(changed))))
             with taster.machine() as machine:
                 after, lock, removed, added = _fresh(machine, trial, edited, changed, other.packages, previous, main)
+            say(Event("The changed project, from scratch", _same(before, after), after.seconds, _tests(after)))
             if _same(before, after):
                 break
             retry = after.output

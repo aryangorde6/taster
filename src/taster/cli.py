@@ -64,7 +64,7 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         if args.command == "replace":
-            code, result = replace.run(Project.load(args.project, kind=args.kind), args, _services)
+            code, result = replace.run(Project.load(args.project, kind=args.kind), args, _services, _say)
             print("\n".join(_clean(line) for line in result.split("\n")))
             return code
         say = (lambda event: None) if args.json else _say

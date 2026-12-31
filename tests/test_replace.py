@@ -87,6 +87,7 @@ def shop(tmp_path, monkeypatch):
             self.closed = True
 
         def load(self, project):
+            project.manifest_text()  # the real npm machine reads it at every load
             self.files = project._contents()
             assert all(b"open work" not in content for content, _ in self.files.values())
 
