@@ -53,6 +53,18 @@ def _supports(platform: str, allowed: list[str]) -> bool:
     return f"!{platform}" not in allowed and (not any(not s.startswith("!") for s in allowed) or platform in allowed or "any" in allowed)
 
 
+def lock_package(path: str, info: dict, prior: str = "") -> Package | None:
+    version = info.get("version")
+    if info.get("optional") and not (_supports("linux", info.get("os", [])) and _supports("x64", info.get("cpu", []))
+                                     and _supports("glibc", info.get("libc", []))):
+        return None
+    package = info.get("name") or path.rsplit("node_modules/", 1)[1]
+    if not version or not semver.exact(version) or JAVASCRIPT.library(package)[1] != package:
+        raise TrialError("npm gave an unreadable name or version in the lock file")
+    return Package(package, version, prior if prior != version else "", kind=JAVASCRIPT,
+                   deprecated=info.get("deprecated") or "", has_install_script=bool(info.get("hasInstallScript")))
+
+
 def changes(before: dict, after: dict, name: str) -> list[Package]:
     """Compare installation paths, since a nested dependency can have its own version."""
     old = before.get("packages", {})
@@ -65,16 +77,11 @@ def changes(before: dict, after: dict, name: str) -> list[Package]:
         prior = old.get(path, {}).get("version", "")
         if prior == version and path != main:
             continue
-        if info.get("optional") and not (_supports("linux", info.get("os", [])) and _supports("x64", info.get("cpu", []))
-                                         and _supports("glibc", info.get("libc", []))):
+        item = lock_package(path, info, prior)
+        if not item:
             continue
-        package = info.get("name") or path.rsplit("node_modules/", 1)[1]
-        if not version or not semver.exact(version) or JAVASCRIPT.library(package)[1] != package:
-            raise TrialError("npm gave an unreadable name or version in the lock file")
-        if path == main and package != name:
+        if path == main and item.name != name:
             raise TrialError("npm resolved the request to a different library")
-        item = Package(package, version, prior if prior != version else "", kind=JAVASCRIPT,
-                       deprecated=info.get("deprecated") or "", has_install_script=bool(info.get("hasInstallScript")))
         if path == main:
             found.insert(0, item)
         else:
@@ -134,6 +141,16 @@ class NpmMachine(CleanMachine):
             return replace(step, ok=False, output="no tests ran")
         return TestStep(step.ok and not failed, step.seconds, step.output, step.timed_out)
 
+    def record(self, main: Package) -> Package:
+        view = self._run(f"npm view {shlex.quote(main.pin)} name version repository.url homepage deprecated readme bin main exports --json",
+                         network=True, limit=_LIMIT)
+        if not view.ok:
+            raise TrialError("npm didn't return the library's record")
+        record = json.loads(view.output)
+        if record.get("name") != main.name or record.get("version") != main.version:
+            raise TrialError("npm returned a record for a different release")
+        return metadata(record, main)
+
     def resolve(self, request: str) -> tuple[list[Package], Step]:
         name = self.kind.library(request)[1]
         self.plan = f"/work/plan-{self._count}"
@@ -151,14 +168,7 @@ class NpmMachine(CleanMachine):
         lock = json.loads(self.lock_text)
         packages = changes(self.before, lock, name)
         main = packages[0]
-        view = self._run(f"npm view {shlex.quote(main.pin)} name version repository.url homepage deprecated readme bin main exports --json",
-                         network=True, limit=_LIMIT)
-        if not view.ok:
-            raise TrialError("npm didn't return the library's record")
-        record = json.loads(view.output)
-        if record.get("name") != name or record.get("version") != main.version:
-            raise TrialError("npm returned a record for a different release")
-        packages[0] = metadata(record, main)
+        packages[0] = self.record(main)
         # npm can save a range exactly as requested. Test the same caret range we hand back.
         requirement = self.kind.requirement(request, main.version, False)
         manifest = npm_dependency(self.manifest, requirement)

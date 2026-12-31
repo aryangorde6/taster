@@ -8,7 +8,7 @@ import signal
 import sys
 from pathlib import Path
 
-from . import __version__, guard, pull
+from . import __version__, coder, guard, pull, replace
 from .agent import ADD, ASK_PERSON, REFUSE, Event, Report, Taster, library
 from .checks import ASK, BLOCK
 from .kinds import JAVASCRIPT, PYTHON
@@ -37,16 +37,21 @@ def main(argv: list[str] | None = None) -> int:
     commands = parser.add_subparsers(dest="command", required=True)
     add = commands.add_parser("add", help="check and try a library, then hand the change over")
     add.add_argument("library", help="for example httpx, 'httpx==0.28.1' or 'dayjs@^1'")
-    language = add.add_mutually_exclusive_group()
-    language.add_argument("--js", dest="kind", action="store_const", const=JAVASCRIPT, help="use package.json")
-    language.add_argument("--python", dest="kind", action="store_const", const=PYTHON, help="use the Python project")
-    add.add_argument("--project", type=Path, default=Path("."), help="the project it is for (default: this folder)")
+    swap = commands.add_parser("replace", help="move source code from a library you have to a checked replacement")
+    swap.add_argument("library")
+    swap.add_argument("--with", dest="choice", metavar="NAME", help="try a replacement you choose")
+    swap.add_argument("--agent", metavar="COMMAND", help="a trusted editor that reads its task from stdin")
+    for sub in (add, swap):
+        language = sub.add_mutually_exclusive_group()
+        language.add_argument("--js", dest="kind", action="store_const", const=JAVASCRIPT, help="use package.json")
+        language.add_argument("--python", dest="kind", action="store_const", const=PYTHON, help="use the Python project")
+        sub.add_argument("--project", type=Path, default=Path("."), help="the project it is for (default: this folder)")
+        hand = sub.add_mutually_exclusive_group()
+        hand.add_argument("--branch", action="store_true", help="if it passes, commit the change on a new branch")
+        hand.add_argument("--pull-request", action="store_true", help="if it passes, push that branch and open a pull request")
     add.add_argument("--install", help="how to install the project, when Taster guesses wrong")
     add.add_argument("--test", help="how to run its tests, when Taster guesses wrong")
     add.add_argument("--json", action="store_true", help="print the full report as JSON")
-    hand = add.add_mutually_exclusive_group()
-    hand.add_argument("--branch", action="store_true", help="if it passes, commit the change on a new branch")
-    hand.add_argument("--pull-request", action="store_true", help="if it passes, push that branch and open a pull request")
     commands.add_parser("guard", help="answer a coding agent's hook: reads one tool call as JSON, replies with a decision")
     on = commands.add_parser("protect", help="make Claude Code ask Taster before it adds a library to this project")
     on.add_argument("--project", type=Path, default=Path("."))
@@ -57,8 +62,12 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "protect":
         return _protect(args.project)
 
-    say = (lambda event: None) if args.json else _say
     try:
+        if args.command == "replace":
+            code, result = replace.run(Project.load(args.project, kind=args.kind), args, _services)
+            print("\n".join(_clean(line) for line in result.split("\n")))
+            return code
+        say = (lambda event: None) if args.json else _say
         project = Project.load(args.project, args.install, args.test, args.kind)
         library(args.library, project.kind)  # before anything connects or starts
         if args.branch or args.pull_request:
@@ -71,6 +80,9 @@ def main(argv: list[str] | None = None) -> int:
             where = pull.make_branch(project, given)
             if args.pull_request:
                 where = pull.open_pull_request(project, given, where, asked)
+    except coder.Refusal as error:
+        print(f"taster: {_clean(str(error))}", file=sys.stderr)
+        return 1
     except (ProjectError, TrialError, ServiceError, pull.PullError, ValueError) as error:
         print(f"taster: {_clean(str(error))}", file=sys.stderr)
         return FAILED

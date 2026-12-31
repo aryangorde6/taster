@@ -209,6 +209,11 @@ def npm_dependency(text: str, requirement: str) -> str:
     # npm compares names in English, with punctuation before digits and letters.
     punctuation = str.maketrans({c: chr(i) for i, c in enumerate("_-./@~")})
     data["dependencies"] = dict(sorted(deps.items(), key=lambda pair: pair[0].lower().translate(punctuation)))
+    return npm_manifest(text, data)
+
+
+def npm_manifest(text: str, data: dict) -> str:
+    bom = "\ufeff" if text.startswith("\ufeff") else ""
     pad = re.search(r'\n([ \t]*)"', text)
     indent = pad[1] if pad else "  " if "\n" in text.rstrip() else None
     newline = "\r\n" if "\r\n" in text else "\n"

@@ -90,9 +90,13 @@ def make_branch(project: Project, report: Report) -> str:
 
 
 def open_pull_request(project: Project, report: Report, branch: str, asked: Report | None = None) -> str:
+    return _publish(project, branch, f"Add {report.requirement}", body(report, asked))
+
+
+def _publish(project: Project, branch: str, title: str, evidence: str) -> str:
     _git(project.root, "push", "--quiet", "-u", "origin", branch)
-    said = _call(["gh", "pr", "create", "--head", branch, "--title", f"Add {report.requirement}", "--body-file", "-"],
-                 project.root, body(report, asked)).split()
+    said = _call(["gh", "pr", "create", "--head", branch, "--title", title, "--body-file", "-"],
+                 project.root, evidence).split()
     if not said:
         raise PullError(f"the branch {branch} is pushed, but GitHub didn't say whether the pull request was opened")
     return said[-1]
@@ -114,3 +118,37 @@ def _call(command: list[str], folder: Path, text: str | None = None) -> str:
 
 def _flat(text: str) -> str:
     return re.sub(r"[|<>`\[\]]", " ", " ".join(text.split()))
+
+
+def replacement(project: Project, base: str, old: str, new: str, changes: dict, evidence: str,
+                branch: bool, request: bool) -> str:
+    """Stage exactly the tested bytes. Create the branch only after a successful commit."""
+    ready(project)
+    root = Path(_git(project.root, "rev-parse", "--show-toplevel"))
+    title = f"Replace {old} with {new}"
+    name = "taster/replace-" + re.sub(r"[^a-z0-9.]+", "-", old.lower()).strip("-")
+    with tempfile.TemporaryDirectory(prefix="taster-") as folder:
+        tree = Path(folder) / "tree"
+        try:
+            _git(root, "worktree", "add", "--quiet", "--detach", str(tree), base)
+            here = tree / project.root.relative_to(root)
+            for file, content in changes.items():
+                path = here / file
+                if path.is_symlink() or not path.resolve().is_relative_to(here) or any(p.is_symlink() for p in path.parents if p != tree):
+                    raise PullError(f"can't hand over a link: {file}")
+                if content is None:
+                    path.unlink()
+                else:
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_bytes(content)
+            _git(here, "--literal-pathspecs", "add", "--", *changes)
+            if not (branch or request):
+                return _git(here, "diff", "--cached", "--no-ext-diff", "--no-textconv")
+            _git(here, "commit", "--quiet", "-m", title)
+            _git(here, "branch", name, "HEAD")
+        finally:
+            if (tree / ".git").is_file():
+                _git(root, "worktree", "remove", "--force", str(tree))
+    if request:
+        return _publish(project, name, title, evidence)
+    return name
