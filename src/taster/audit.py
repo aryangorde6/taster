@@ -6,7 +6,7 @@ import json
 import time
 from dataclasses import dataclass, field
 
-from . import checks, inventory
+from . import checks, inventory, requirements
 from .agent import Event, Taster
 from .checks import BLOCK, NOTE, Finding
 from .kinds import JAVASCRIPT
@@ -133,14 +133,12 @@ def _inspect(names, trees, machine, services, say):
 
 def run(project: Project, services, say=lambda event: None):
     start = time.monotonic()
-    if project.manifest == "requirements.txt" and any(
-            line.strip() and not line.lstrip().startswith("#") and not line.lstrip()[0].isalnum()
-            for line in project.manifest_text().splitlines()):
-        return 2, "Check incomplete: requirements.txt contains an option or an indirect requirement"
-    names = inventory.declared(project)
+    lists = requirements.read(project)
+    names = lists.names
+    warnings = ["Check incomplete: " + warning for warning in lists.problems]
     if not names:
-        return 0, "No direct libraries listed"
-    project = inventory.include_extras(project, set(names))
+        return (2, "\n".join(warnings)) if warnings else (0, "No direct libraries listed")
+    project = lists.prepare(project, set(names))
     try:
         say(Event("Read the project’s library lists", True, time.monotonic() - start))
         start = time.monotonic()
@@ -152,7 +150,7 @@ def run(project: Project, services, say=lambda event: None):
             say(Event("Find the installed versions", True, time.monotonic() - start))
             rows = _inspect(names, trees, machine, taster.services, say)
     except (TrialError, ServiceError, ValueError) as error:
-        return 2, f"Check incomplete: {error}"
+        return 2, "\n".join([*warnings, f"Check incomplete: {error}"])
     bad = sum(row.blocked for row in rows)
     incomplete = sum(bool(row.missing) for row in rows)
     listed = [row for row in rows if row.findings or row.missing]
@@ -160,4 +158,4 @@ def run(project: Project, services, say=lambda event: None):
     summary = f"{len(rows)} {noun} looked at, {bad} should go, {len(rows) - len(listed)} with no concerns found"
     if incomplete:
         summary += f", {incomplete} incomplete"
-    return (2 if incomplete else int(bool(bad))), "\n".join([summary, *(r.show() for r in sorted(listed, key=Row.order))])
+    return (2 if warnings or incomplete else int(bool(bad))), "\n".join([summary, *(r.show() for r in sorted(listed, key=Row.order)), *warnings])
