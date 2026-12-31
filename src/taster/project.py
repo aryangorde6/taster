@@ -28,7 +28,7 @@ _SETUP = re.compile(r"(^|/)(pyproject\.toml|setup\.py|setup\.cfg|Pipfile|[\w.-]*
 MAX_PROJECT_BYTES = 200 * 1024 * 1024
 _TOO_LARGE = "the project is larger than 200 MB"
 _LOCKS = {"pnpm-lock.yaml": "pnpm", "yarn.lock": "yarn", "bun.lock": "bun", "bun.lockb": "bun"}
-_NPM_LOCKS = ("npm-shrinkwrap.json", "package-lock.json")
+NPM_LOCKS = ("npm-shrinkwrap.json", "package-lock.json")
 
 
 class ProjectError(Exception):
@@ -60,7 +60,7 @@ class Project:
         if kind is JAVASCRIPT or js and kind is None:
             if not js:
                 raise ProjectError("no package.json here")
-            names = {f for f in (*_NPM_LOCKS, *_LOCKS) if (root / f).is_file()}
+            names = {f for f in (*NPM_LOCKS, *_LOCKS) if (root / f).is_file()}
             return cls._npm(root, (root / "package.json").read_bytes(), names, install, test)
         read = {f: (root / f).read_text(encoding="utf-8", errors="replace") for f in (*python, *_FOR_TESTS_FILES) if (root / f).is_file()}
         command, manifest = _how_to_install(read)
@@ -71,7 +71,7 @@ class Project:
         data = package_json(text)
         script = data.get("scripts", {}).get("test")
         has_tests = isinstance(script, str) and script.strip() and "no test specified" not in script.lower()
-        lock = next((f for f in _NPM_LOCKS if f in names), "")
+        lock = next((f for f in NPM_LOCKS if f in names), "")
         manager = "npm" if lock else next((v for k, v in _LOCKS.items() if k in names), "npm")
         return cls(root, install or ("npm ci" if lock else "npm install"), test or ("npm test" if has_tests else ""),
                    "package.json", by_hand=install, kind=JAVASCRIPT, lock=lock, manager=manager, test_by_hand=test)
@@ -148,7 +148,7 @@ class Project:
         contents = self._contents()
         parts = ["\n".join(sorted(contents)).encode("utf-8", "surrogateescape")]
         parts += [contents[name][0] for name in sorted(contents)
-                  if _SETUP.search(name) or Path(name).name in ("package.json", *_NPM_LOCKS, *_LOCKS)]
+                  if _SETUP.search(name) or Path(name).name in ("package.json", *NPM_LOCKS, *_LOCKS)]
         return hashlib.sha256(b"\0".join(hashlib.sha256(p).digest() for p in parts)).digest()
 
     def tar(self) -> bytes:
@@ -201,7 +201,8 @@ def package_json(text: str | bytes) -> dict:
 
 
 def npm_dependency(text: str, requirement: str) -> str:
-    data = package_json(text)
+    bom = "\ufeff" if text.startswith("\ufeff") else ""
+    data = package_json(text.removeprefix(bom))
     name, _, spec = JAVASCRIPT.library(requirement).groups()
     deps = data.setdefault("dependencies", {})
     deps[name] = spec
@@ -212,7 +213,7 @@ def npm_dependency(text: str, requirement: str) -> str:
     indent = pad[1] if pad else "  " if "\n" in text.rstrip() else None
     newline = "\r\n" if "\r\n" in text else "\n"
     body = json.dumps(data, ensure_ascii=False, indent=indent)
-    return body.replace("\n", newline) + (newline if text.endswith("\n") else "")
+    return bom + body.replace("\n", newline) + (newline if text.endswith("\n") else "")
 
 
 def _how_to_install(read: dict[str, str]) -> tuple[str, str]:

@@ -82,7 +82,8 @@ class Adds:
 
 def libraries(command: str) -> list[str]:
     """The libraries a shell command would add, by name. Files and the project itself are not counted here."""
-    return read(command).names
+    adds = read(command)
+    return adds.names + [name for ask in adds.npm for name in ask.names]
 
 
 def read(command: str) -> Adds:
@@ -100,7 +101,8 @@ def read(command: str) -> Adds:
             raise Unclear("the install is inside a script")
     command = _HEREDOC.sub(lambda m: m[3], command)
     try:
-        lexer = shlex.shlex(command.replace("\n", " ; "), posix=True, punctuation_chars=";&|()<>")
+        # Keep the newline so a shell comment ends before the next command.
+        lexer = shlex.shlex(command.replace("\n", "\n ; "), posix=True, punctuation_chars=";&|()<>")
         lexer.whitespace_split = True
         words = list(lexer)
     except ValueError as error:
@@ -138,8 +140,9 @@ def _adds(text: str) -> bool:
 def _from_part(words: list[str]) -> Adds:
     """What one simple command adds. The installer may come later in it: `timeout 60 pip`, `poetry run pip`, `python -m pip`."""
     words = [w.strip("`") for w in words]
+    assignments = []
     while words and re.match(r"^\w+=", words[0]):
-        words = words[1:]
+        assignments.append(words.pop(0))
     if not words:
         return Adds()
     first = words[0].rsplit("/", 1)[-1]
@@ -161,9 +164,11 @@ def _from_part(words: list[str]) -> Adds:
             raise Unclear(f"{program} doesn't install from PyPI in a way that can be checked")
         if program == "pip-sync":
             return Adds(files=[w for w in rest if not w.startswith("-")] or ["requirements.txt"])
-        if program in guard_npm.MANAGERS:
-            asks = guard_npm.command(program, rest, Unclear)
-            adds = Adds(npm=[asks]) if asks else None
+        if program in guard_npm.MANAGERS or program in guard_npm.RUNNERS:
+            asks = guard_npm.command(program, rest, Unclear, assignments + words[:i])
+            if not asks:
+                return Adds()  # the manager's arguments aren't separate commands
+            adds = Adds(npm=[asks])
         else:
             adds = _from_installer(program, rest) if program in _VERB else None
         if adds is None:
@@ -307,9 +312,9 @@ def declared(name: str, text: str) -> dict[str, str]:
     return found
 
 
-def _after_edit(tool_input: dict) -> tuple[Path, str] | None:
+def _after_edit(tool_input: dict, where: Path) -> tuple[Path, str] | None:
     """The project file an edit touches, and the text it would have afterwards."""
-    path = Path(tool_input.get("file_path", ""))
+    path = where / tool_input.get("file_path", "")
     if not _is_list(path) or "node_modules" in path.parts:
         return None
     after = tool_input["content"] if "content" in tool_input else path.read_text(encoding="utf-8") if path.is_file() else ""
@@ -327,9 +332,10 @@ def _is_list(path: Path) -> bool:
 
 def _new_lines(name: str, now: str, before: str) -> list[str]:
     """Libraries the file names now that it didn't before."""
-    had = {line.replace(" ", "") for line in _lines(name, before)}
     if name == "package.json":
-        return [line for line in _lines(name, now) if line.replace(" ", "") not in had]
+        had = {guard_npm.canonical(line) for line in _lines(name, before)}
+        return [line for line in _lines(name, now) if guard_npm.canonical(line) not in had]
+    had = {line.replace(" ", "") for line in _lines(name, before)}
     own = {key(m[1])} if name.endswith(".toml") and (m := re.search(r'(?m)^name\s*=\s*["\']([^"\']+)', now)) else set()
     new = [line for line in _lines(name, now) if line.replace(" ", "") not in had and not re.match(r"(-r|--requirement)\b", line)]
     return [re.sub(r"\s*;.*$", "", line) for line in new if key(re.split(r"[\s\[<>=!~;@(]", line)[0]) not in own]
@@ -346,7 +352,7 @@ def _before(project: Project, path: Path) -> str | None:
 def _from_file(project: Project, path: Path, seen: set[Path]) -> list[str]:
     """What a list of libraries asks for that the last commit didn't, with the lists it includes."""
     path = path.resolve()
-    if path in seen or len(seen) > 20:
+    if path in seen or (project.kind is PYTHON and len(seen) > 20):
         return []
     seen.add(path)
     try:
@@ -369,7 +375,7 @@ def answer(event: dict, consider: Callable[[Project, str], Report], memory: "Mem
     where = Path(event.get("cwd") or ".")
     try:
         adds = read(command) if command else Adds()
-        edit = _after_edit(tool_input) if tool_input and not command else None
+        edit = _after_edit(tool_input, where) if tool_input and not command else None
     except Unclear as problem:
         return _cannot(problem)
     except (OSError, UnicodeDecodeError, KeyError) as problem:
@@ -408,6 +414,8 @@ def _decide(event: dict, kind: Kind, where: Path, adds: Adds, edit: tuple[Path, 
     committed = _before(project, manifest)
     if committed is None:  # no commit to compare with, so what is on the disk now has to do
         committed = project.manifest_text()
+        if itself and kind is JAVASCRIPT and guard_npm.lines(committed):
+            return _reply("ask", "Taster needs a first commit to tell which npm libraries are new.")
     wants, members = list(adds.names), guard_npm.members(project.root) if kind is JAVASCRIPT else []
     try:
         if edit:
@@ -424,8 +432,8 @@ def _decide(event: dict, kind: Kind, where: Path, adds: Adds, edit: tuple[Path, 
     except Unclear as problem:
         return _cannot(problem) if not late else None
     have = declared(project.manifest, committed)
-    if own := guard_npm.own_names(members):
-        wants = [want for want in wants if guard_npm.name(want).lower() not in own]
+    if own := guard_npm.own_versions(members):
+        wants = [want for want in wants if not guard_npm.local(want, own)]
     wants = [want for want in dict.fromkeys(wants) if not _covered(want, have, kind)]
     if len(wants) > AT_ONCE and not late:
         return _reply("deny", f"That adds {len(wants)} libraries at once. Add at most {AT_ONCE} at a time, so each one can be tried.")
@@ -433,6 +441,16 @@ def _decide(event: dict, kind: Kind, where: Path, adds: Adds, edit: tuple[Path, 
     for want in wants:
         try:
             kind.library(want)  # an address or an option in a list isn't something Taster can look up
+        except ValueError as problem:
+            if kind is JAVASCRIPT:
+                reason = "package.json has a dependency that isn't a library name and version on npm"
+                if not late:
+                    return _cannot(Unclear(reason))
+                unsure.append(reason)
+            else:
+                unsure.append(f"{want}: Taster couldn't finish its check ({problem}).")
+            continue
+        try:
             verdict, headline, instead = _judge(project, want, consider, memory)
         except (TrialError, ServiceError, ProjectError, ValueError) as problem:
             unsure.append(f"{want}: Taster couldn't finish its check ({problem}).")
@@ -551,11 +569,15 @@ def _extras(want: str) -> set[str]:
     return {key(e.strip()) for e in found[1].split(",") if e.strip()} if found else set()
 
 
+def _canonical(want: str, kind: Kind) -> str:
+    return guard_npm.canonical(want) if kind is JAVASCRIPT else want.replace(" ", "")
+
+
 def _covered(want: str, have: dict[str, str], kind: Kind = PYTHON) -> bool:
     """Whether this is a library the project already names, asked for without a different version."""
     name = _parts(want, kind)[0]
     line = have.get(kind.key(name))
-    return line is not None and (want == name or want.replace(" ", "") == line.replace(" ", ""))
+    return line is not None and (want == name or _canonical(want, kind) == _canonical(line, kind))
 
 
 def _project_folder(where: Path, kind: Kind = PYTHON) -> Path:
@@ -614,7 +636,7 @@ class Memory:
     def get(self, project: Project, want: str) -> tuple[str, str, str] | None:
         name, spec = _parts(want, project.kind)
         known = [e for e in self._read().get(self._id(project), []) if e["name"] == project.kind.key(name) and time.time() - e["at"] < REMEMBER_SECONDS]
-        exact = next((e for e in known if e["want"] == want.replace(" ", "")), None)
+        exact = next((e for e in known if e["want"] == _canonical(want, project.kind)), None)
         if exact:
             return tuple(exact["answer"])
         same = next((e for e in known if not e["answer"][2] and _covers(e, want, spec, project.kind)), None)
@@ -623,7 +645,7 @@ class Memory:
     def put(self, project: Project, want: str, result: tuple[str, str, str], tried: str) -> None:
         now, known = time.time(), self._read()
         known = {i: kept for i, entries in known.items() if (kept := [e for e in entries if now - e["at"] < REMEMBER_SECONDS])}
-        entry = {"at": now, "want": want.replace(" ", ""), "name": project.kind.key(_parts(want, project.kind)[0]), "tried": tried, "answer": list(result)}
+        entry = {"at": now, "want": _canonical(want, project.kind), "name": project.kind.key(_parts(want, project.kind)[0]), "tried": tried, "answer": list(result)}
         known.setdefault(self._id(project), []).insert(0, entry)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         fresh = self.path.with_suffix(f".{os.getpid()}")
@@ -638,4 +660,7 @@ class Memory:
 
     @staticmethod
     def _id(project: Project) -> str:
-        return hashlib.sha256(f"{project.root}\0{project.manifest_text()}".encode()).hexdigest()  # the manifest also tells the languages apart
+        fingerprint = hashlib.sha256(f"{project.kind}\0{project.root}\0".encode())
+        # npm's installation depends on lock files and workspace manifests too.
+        fingerprint.update(project.shape() if project.kind is JAVASCRIPT else project.manifest_text().encode())
+        return fingerprint.hexdigest()

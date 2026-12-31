@@ -10,7 +10,8 @@ from pathlib import Path
 
 from .agent import ADD, REFUSE, Report
 from .checks import ASK, BLOCK
-from .project import Project
+from .kinds import JAVASCRIPT
+from .project import NPM_LOCKS, Project
 
 _MARK = {BLOCK: "✗", ASK: "?", "note": "✓"}
 _WORD = {ADD: "Add it", REFUSE: "Don't add it", "ask": "Your call"}
@@ -54,7 +55,8 @@ def _why_another(asked: Report) -> list[str]:
 
 def ready(project: Project) -> None:
     """The trial uses the files as they are now, and a branch starts from the last commit. Both must list the same libraries."""
-    files = [project.manifest] + [project.lock] * bool(project.lock)
+    # A deleted lock is missing on disk but would reappear in the branch from HEAD.
+    files = [project.manifest, *NPM_LOCKS] if project.kind is JAVASCRIPT else [project.manifest]
     if _git(project.root, "status", "--porcelain", "--", *files):
         raise PullError(f"{' or '.join(files)} has changes that aren't committed. Commit them or set them aside first, so the branch holds what was tried")
 
@@ -63,6 +65,8 @@ def make_branch(project: Project, report: Report) -> str:
     """Commit the new line on its own branch, in a separate working folder, so open work isn't touched."""
     if report.verdict != ADD:
         raise PullError("only a library that passed gets a branch")
+    if project.lock and not report.lock_text.strip():
+        raise PullError(f"the clean machine returned no {project.lock}")
     ready(project)
     root = Path(_git(project.root, "rev-parse", "--show-toplevel"))
     inside = project.root.relative_to(root)
@@ -71,10 +75,11 @@ def make_branch(project: Project, report: Report) -> str:
         tree = Path(folder) / "tree"
         _git(root, "worktree", "add", "--quiet", "-b", branch, str(tree), "HEAD")
         try:
-            changed = replace(project, root=tree / inside).add_dependency(report.requirement)
+            changed = [replace(project, root=tree / inside).add_dependency(report.requirement)]
             if project.lock:  # npm's lock file, as the clean machine left it
                 (tree / inside / project.lock).write_text(report.lock_text, encoding="utf-8")
-            _git(tree / inside, "add", "--", changed, *[project.lock] * bool(project.lock))
+                changed.append(project.lock)
+            _git(tree / inside, "add", "--", *changed)
             _git(tree / inside, "commit", "--quiet", "-m", f"Add {report.requirement}")
         except BaseException:
             _git(root, "worktree", "remove", "--force", str(tree))
