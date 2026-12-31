@@ -112,3 +112,14 @@ A review found 69 mistakes in Taster. With all of them fixed, the same 40 runs a
 **One difference in the method:** Firecrawl and Exa cost credits, so the runs where OSV or GitHub was down, or the machine was killed, shared one kept answer from each of them. In the other five kinds nothing was kept.
 
 The 16 requests to the agent were not run again after the review.
+
+### When Produck itself is down
+
+Twice on 31 December Produck gave no answer for about a minute, and Taster could only stop. Now it asks OSV and GitHub directly. 25 runs: five with Produck down from the start (on `99220ba`) and the four kinds of trouble this change touches (on `6d9e870`), in [`outages.json`](outages.json) under `with_a_second_way`.
+
+| | Bad library let in | Refused, with the real reason | Moved to a safe version | Left to a person | Good library finished |
+|---|---|---|---|---|---|
+| 3 bad requests, 5 kinds of trouble | **0 of 15** | 8 | 3 | 4 | |
+| 2 good requests, 5 kinds of trouble | | 0 | | 4 | 6 |
+
+**What changed:** when the connection to Produck dropped or every answer was an error page, no good library could finish before. Now all four do, and the fixed `mistune` goes in. When OSV or GitHub itself is down, a direct question fails too, so the answer is the same as before. In every one of these runs Taster can't look for a replacement, or says which part is missing.
