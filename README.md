@@ -77,6 +77,7 @@ Then, in your own project, choose one:
 taster add httpx                  # check it, try it, print the answer
 taster add httpx --branch         # the same, and if it passes, put the change on its own branch
 taster add httpx --pull-request   # the same, and push that branch and open a pull request with the evidence
+taster check                      # see which libraries in this project need attention
 taster replace request --branch   # you already have a bad one: move your code to something better
 ```
 
@@ -90,7 +91,7 @@ taster protect
 
 **JavaScript:** projects with a `package.json`. With npm, the branch also holds the lock file from the clean machine. With pnpm, yarn or bun the trial uses npm, the branch holds `package.json`, and Taster says what to run to bring your own lock file up to date. If a folder has both languages, say `--js` or `--python`.
 
-The exit code is 0 for add, 1 for refuse, 2 for "your call" and 3 when Taster couldn't run, a mistyped command included.
+For `taster add`, the exit code is 0 for add, 1 for refuse, 2 for "your call" and 3 when Taster couldn't run, a mistyped command included.
 
 ## What happens
 
@@ -117,6 +118,12 @@ A no doesn't finish anybody's work. So when no version of a library can go in, T
 
 For `orjson` that finds fourteen projects, vLLM, Home Assistant and Sentry among them, which moved to `meteorjson` in December 2026 (the video shows an earlier run, with nine). It also finds the catch in its README, a temporary fork that stops on 31 May 2027, so the answer there is "your call". For `pdfkit` it finds no such move, and says that it knows no replacement.
 
+### Check the libraries you already have
+
+Run `taster check` in the project or use `taster check --project PATH`. Taster groups problems under the library you chose, even when the problem is in a package it brings along. It suggests an upgrade or a replacement when it has enough information. It leaves the project alone.
+
+Progress goes to stderr and the report goes to stdout. Exit 0 means nothing has to go, though there may be warnings. Exit 1 means at least one library should go. Exit 2 means the check is incomplete. Read the report even then, since it keeps any problems it already found.
+
 ### `taster replace`: the bad library you already have
 
 Stopping a new library is the easy half. An old one stays because the code has to change too. So Taster finds what known projects moved to, your coding agent moves your code, and your tests decide:
@@ -140,11 +147,15 @@ IN   got@16.3.2: node-red/node-red, verdaccio/verdaccio and 2 more made the same
 - The changed project is installed from scratch and tested with the network off. If tests fail or go missing, the agent gets one more try. After that, nothing is handed over.
 - The agent also lists what may behave differently now, and the pull request shows that list. Read it: tests only prove what they cover.
 
-This is a real run, 107 seconds, on a small shop we wrote to try it on. It hasn't been measured on other people's projects.
+This run took 107 seconds on one small JavaScript shop we wrote. We haven't measured how often replacement works, tried it on a real Python project or opened a pull request with it.
 
 ### `taster protect`: the guard for your coding agent
 
 `taster protect` puts the same check in front of a coding agent. It reads each command before it runs, looks at edits to the project file and to requirements files, and takes a last look when the agent wants to stop. What is new is found by comparing with the last commit. It knows pip, uv, poetry, pdm and pipenv, and npm, pnpm, yarn and bun. An install it can't read, such as one inside another command, from a web address or through conda, is stopped. The agent gets the reason and the tried replacement, so it can finish the job.
+
+For Codex, first commit the project files. Run `taster protect --codex` in the project, then open `/hooks` to review and trust the commands in `.codex/hooks.json`. The app needs to be able to run `taster` and use your Produck key. Keep the key out of the hooks file.
+
+The guard for Codex is tested with made-up events, not in a live session.
 
 ## How it uses Produck
 
