@@ -163,3 +163,43 @@ def test_toml_patch_asks_person(small_project):
 '''.rstrip())
     result = guard.answer(call, judge(ASK_PERSON))["hookSpecificOutput"]
     assert result["permissionDecision"] == "deny" and result["permissionDecisionReason"].endswith("Ask the person before you go on.")
+
+
+def test_patch_enabling_existing_file(tmp_path):
+    (tmp_path / "requirements.txt").write_text("old\n")
+    (tmp_path / "other.txt").write_text("lib\n")
+    call = patch_event(tmp_path, """*** Update File: requirements.txt
+@@
+ old
++-r other.txt""")
+    asked = []
+    assert guard.answer(call, judge(REFUSE, asked))["hookSpecificOutput"]["permissionDecision"] == "deny"
+    assert asked == ["lib"]
+
+
+def test_patch_changes_an_included_file(tmp_path):
+    (tmp_path / "requirements.txt").write_text("-e .\n-r other.txt\n")
+    (tmp_path / "other.txt").write_text("# dependencies\n")
+    call = patch_event(tmp_path, """*** Update File: other.txt
+@@
+ # dependencies
++lib""")
+    asked = []
+    assert guard.answer(call, judge(REFUSE, asked))["hookSpecificOutput"]["permissionDecision"] == "deny"
+    assert asked == ["lib"]
+
+
+@pytest.mark.parametrize("when", ["PostToolUse", "Stop"])
+def test_late_turn_reads_actual_file(tmp_path, when):
+    from test_replace import repo
+
+    file = tmp_path / "requirements.txt"
+    file.write_text("original\n")
+    repo(tmp_path)
+    file.write_text("original\nlib\n")
+    call = event(tmp_path, "unreadable after the fact", "apply_patch", when)
+    asked = []
+    result = guard.answer(call, judge(REFUSE, asked))
+    assert result["decision"] == "block" and asked == ["lib"]
+    if when == "Stop":
+        assert "systemMessage" in guard.answer({**call, "stop_hook_active": True}, judge(REFUSE))

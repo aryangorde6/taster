@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import json
 import re
+import shlex
 import tomllib
 from pathlib import Path
 
-from . import guard_npm
+from . import guard_npm, requirements
 
 _HEADER = re.compile(r"\*\*\* (Add|Update|Delete) File: (.+)")
 _MOVE = "*** Move to: "
@@ -108,7 +109,7 @@ def edits(command, where: Path, is_list):
                 raise ValueError
             i += 1
         body = lines[start:i]
-        if not is_list(target) or action == "Delete":
+        if not (is_list(target) or target.suffix in (".txt", ".in")) or action == "Delete":
             continue
         if action == "Add":
             if any(not line.startswith("+") for line in body):
@@ -120,4 +121,46 @@ def edits(command, where: Path, is_list):
             text = _apply(source.read_text(encoding="utf-8"), body)
         _validate(target, text)
         results[target] = text
-    return results
+    return _with_includes(results, where, is_list)
+
+
+def _with_includes(results, where, is_list):
+    """A new -r can activate a file that was already committed."""
+    edits = {path: text for path, text in results.items() if is_list(path)}
+    roots = [p for p in edits if p.name not in ("package.json", "pyproject.toml")]
+    main = where / "requirements.txt"
+    if any(p not in edits for p in results) and main.is_file() and main not in roots:
+        roots.append(main)
+    for path in roots:
+        seen, active = set(), set()
+
+        def expand(source):
+            if source in active or len(seen) >= 50:
+                raise ValueError
+            if source in seen:
+                return []
+            seen.add(source)
+            active.add(source)
+            text = results.get(source)
+            if text is None:
+                if not source.is_file() or source.is_symlink():
+                    raise ValueError
+                text = source.read_text(encoding="utf-8")
+            lines = []
+            for raw in text.splitlines():
+                line = re.sub(r"(^|\s)#.*", "", raw).strip()
+                if match := requirements._INCLUDE.fullmatch(line):
+                    name, = shlex.split(match[1])
+                    child = (source.parent / name).resolve()
+                    if not child.is_relative_to(where) or child.suffix not in (".txt", ".in"):
+                        raise ValueError
+                    lines.extend(expand(child))
+                elif not requirements._EDITABLE.fullmatch(line):
+                    lines.append(raw)
+            active.remove(source)
+            return lines
+
+        expanded = expand(path)
+        if seen.intersection(results):
+            edits[path] = "\n".join(expanded)
+    return edits
