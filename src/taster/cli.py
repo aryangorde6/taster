@@ -55,14 +55,15 @@ def main(argv: list[str] | None = None) -> int:
     add.add_argument("--test", help="how to run its tests, when Taster guesses wrong")
     add.add_argument("--json", action="store_true", help="print the full report as JSON")
     commands.add_parser("guard", help="answer a coding agent's hook: reads one tool call as JSON, replies with a decision")
-    on = commands.add_parser("protect", help="make Claude Code ask Taster before it adds a library to this project")
+    on = commands.add_parser("protect", help="set up a coding agent to check new libraries")
+    on.add_argument("--codex", action="store_true", help="write project hooks in .codex/hooks.json")
     on.add_argument("--project", type=Path, default=Path("."))
     args = parser.parse_args(argv)
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))  # stopped from outside: still remove the clean machine on the way out
     if args.command == "guard":
         return _guard()
     if args.command == "protect":
-        return _protect(args.project)
+        return _protect(args.project, args.codex)
 
     try:
         if args.command in ("check", "replace"):
@@ -113,15 +114,19 @@ def _services() -> ProduckServices:
     return services
 
 
-def _protect(folder: Path) -> int:
+def _protect(folder: Path, codex: bool = False) -> int:
     try:
-        path = guard.protect(folder.resolve())
+        path = guard.protect(folder.resolve(), codex)
     except (ProjectError, OSError) as error:
         print(f"taster: {_clean(str(error))}", file=sys.stderr)
         return FAILED
     if not guard.has_commits(folder):
         print("There is no git commit here yet. The guard finds new libraries by comparing with the last commit, so make one first.")
-    print(f"The guard is on: {path}\nStart the agent with PRODUCK_API_KEY set. Take the hooks out of that file to switch it off.")
+    if codex:
+        print(f"Hooks written to {path}. Codex asks once to trust the hooks. Open /hooks to review and trust them.")
+    else:
+        print(f"The guard is on: {path}")
+    print("Start the agent with PRODUCK_API_KEY set. Take the hooks out of that file to switch it off.")
     return 0
 
 
@@ -130,10 +135,12 @@ def _guard() -> int:
     def consider(project: Project, want: str) -> Report:
         return Taster(project, _services()).consider(want)
 
+    event = {}
     try:
-        reply = guard.answer(json.load(sys.stdin), consider, guard.Memory())
+        event = json.load(sys.stdin)
+        reply = guard.answer(event, consider, guard.Memory())
     except Exception as error:  # a crash here must not let the command through
-        reply = guard._reply("ask", f"Taster stopped with an error, so nothing was checked: {type(error).__name__}")
+        reply = guard.failure(event, f"Taster stopped with an error, so nothing was checked: {type(error).__name__}")
     if reply:
         print(json.dumps(reply))
     return 0

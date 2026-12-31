@@ -367,7 +367,26 @@ def _from_file(project: Project, path: Path, seen: set[Path]) -> list[str]:
     return found
 
 
+def _adapt(event, reply):
+    # This hook protocol treats an unsupported "ask" as a failed hook and proceeds.
+    output = (reply or {}).get("hookSpecificOutput", {})
+    if isinstance(event, dict) and "turn_id" in event and output.get("permissionDecision") == "ask":
+        suffix = " Ask the person before you go on."
+        return _reply("deny", output["permissionDecisionReason"][:4000 - len(suffix)].rstrip() + suffix)
+    return reply
+
+
+def failure(event, reason):
+    if isinstance(event, dict) and event.get("hook_event_name") in ("PostToolUse", "Stop"):
+        return {"systemMessage": reason}
+    return _adapt(event, _reply("ask", reason))
+
+
 def answer(event: dict, consider: Callable[[Project, str], Report], memory: "Memory | None" = None) -> dict | None:
+    return _adapt(event, _answer(event, consider, memory))
+
+
+def _answer(event, consider, memory):
     """The reply for one event: None to let it through untouched, or a decision with the reason."""
     late = event.get("hook_event_name") in ("PostToolUse", "Stop")  # a look at the result, not at a plan
     tool_input = {} if late else event.get("tool_input") or {}
@@ -595,19 +614,28 @@ def _reply(decision: str, reason: str) -> dict:
     return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": decision, "permissionDecisionReason": reason[:4000]}}
 
 
-def protect(folder: Path) -> Path:
-    """Switch the guard on for one project, in Claude Code's project settings. Other settings are kept."""
-    path = folder / ".claude" / "settings.json"
+def protect(folder: Path, codex: bool = False) -> Path:
+    """Add the guard to the selected project settings without replacing other hooks."""
+    path = folder / (".codex/hooks.json" if codex else ".claude/settings.json")
+    if path.parent.is_symlink() or path.is_symlink() or path.exists() and path.stat().st_nlink != 1:
+        raise ProjectError("can't put hooks in a linked settings file or folder")
     try:
         settings = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
         hooks = settings.setdefault("hooks", {})
-        before, after, stop = (hooks.setdefault(name, []) for name in ("PreToolUse", "PostToolUse", "Stop"))
-        if "taster guard" not in json.dumps(hooks):
+        tools = "^(Bash|apply_patch)$"
+        for event, matcher in (("PreToolUse", tools if codex else "Bash|Write|Edit|MultiEdit"),
+                               ("PostToolUse", tools if codex else "Bash"), ("Stop", "")):
+            groups = hooks.setdefault(event, [])
+            if not isinstance(groups, list):
+                raise ValueError
+            if any(g.get("matcher", "") == matcher and any(h.get("command") == "taster guard" and h.get("type") == "command"
+                   for h in g.get("hooks", [])) for g in groups):
+                continue
             run = {"type": "command", "command": "taster guard", "timeout": 300}
-            before.append({"matcher": "Bash|Write|Edit|MultiEdit", "hooks": [{**run, "onFailure": "block"}]})
-            after.append({"matcher": "Bash", "hooks": [run]})
-            stop.append({"hooks": [run]})
-    except (ValueError, AttributeError) as error:
+            if not codex and event == "PreToolUse":
+                run["onFailure"] = "block"
+            groups.append({**({"matcher": matcher} if matcher else {}), "hooks": [run]})
+    except (ValueError, TypeError, AttributeError) as error:
         raise ProjectError(f"{path} isn't settings Taster can add to") from error
     path.parent.mkdir(exist_ok=True)
     path.write_text(json.dumps(settings, indent=2) + "\n", encoding="utf-8")
