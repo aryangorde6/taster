@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import json
+import time
 from dataclasses import dataclass, field
 
 from . import checks, inventory
-from .agent import Taster
+from .agent import Event, Taster
 from .checks import BLOCK, NOTE, Finding
 from .kinds import JAVASCRIPT
 from .project import Project, package_json
@@ -94,14 +95,17 @@ def _health(row, main, machine, services, records):
     return main
 
 
-def _inspect(names, trees, machine, services):
+def _inspect(names, trees, machine, services, say):
+    start = time.monotonic()
     pins = list(dict.fromkeys((p.name, p.version) for tree in trees.values() for p in tree))
     try:
         answers = services.holes(pins) if pins else {}
     except ServiceError as error:
         answers = error.known
+    say(Event(f"Look up {len(pins)} releases with OSV", all(k in answers for k in pins), time.monotonic() - start))
     rows, records = [], {}
-    for name in names.values():
+    for i, name in enumerate(names.values(), 1):
+        start = time.monotonic()
         tree = trees[name]
         row = Row(name)
         rows.append(row)
@@ -123,10 +127,12 @@ def _inspect(names, trees, machine, services):
                 row.fix = inventory.newer(machine, main, issues)
             except (TrialError, ValueError):
                 row.missing.append(f"couldn't check the latest release of {name}")
+        say(Event(f"Check direct libraries ({i}/{len(names)})", not row.missing, time.monotonic() - start))
     return rows
 
 
-def run(project: Project, services):
+def run(project: Project, services, say=lambda event: None):
+    start = time.monotonic()
     if project.manifest == "requirements.txt" and any(
             line.strip() and not line.lstrip().startswith("#") and not line.lstrip()[0].isalnum()
             for line in project.manifest_text().splitlines()):
@@ -136,12 +142,15 @@ def run(project: Project, services):
         return 0, "No direct libraries listed"
     project = inventory.include_extras(project, set(names))
     try:
-        taster = Taster(project, services())
+        say(Event("Read the project’s library lists", True, time.monotonic() - start))
+        start = time.monotonic()
+        taster = Taster(project, services(), say)
         with taster.machine() as machine:
             machine.load(project)
             installed = _packages(project, machine)
             trees = {n: installed.tree(n, project.kind) for n in names.values()}
-            rows = _inspect(names, trees, machine, taster.services)
+            say(Event("Find the installed versions", True, time.monotonic() - start))
+            rows = _inspect(names, trees, machine, taster.services, say)
     except (TrialError, ServiceError, ValueError) as error:
         return 2, f"Check incomplete: {error}"
     bad = sum(row.blocked for row in rows)

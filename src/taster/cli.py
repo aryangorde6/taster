@@ -68,7 +68,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.command in ("check", "replace"):
             project = Project.load(args.project, kind=args.kind)
             if args.command == "check":
-                code, result = audit.run(project, _check_services)
+                code, result = audit.run(project, _check_services, lambda e: _say(e, file=sys.stderr))
             else:
                 code, result = replace.run(project, args, _services, _say)
             print("\n".join(_clean(line) for line in result.split("\n")))
@@ -139,9 +139,9 @@ def _guard() -> int:
     return 0
 
 
-def _say(event: Event) -> None:
+def _say(event: Event, *, file=None) -> None:
     mark = _paint("ok", "32") if event.ok else _paint("--", "33")
-    print(f"  {mark}  {event.seconds:5.1f}s  {_clean(event.what)}" + (f": {_clean(event.detail)}" if event.detail else ""), flush=True)
+    print(f"  {mark}  {event.seconds:5.1f}s  {_clean(event.what)}" + (f": {_clean(event.detail)}" if event.detail else ""), file=file, flush=True)
 
 
 def _show(report: Report, where: str) -> str:
