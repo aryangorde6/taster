@@ -26,7 +26,7 @@ def read_header(text):
 
 def test_python_shop(tmp_path, monkeypatch):
     root = tmp_path / "shop"
-    shutil.copytree(Path(__file__).parents[1] / "review/python-shop", root)
+    shutil.copytree(Path(__file__).parent / "fixtures/python-shop", root)
     repo(root)
     editor = tmp_path / "edit.py"
     editor.write_text("""from pathlib import Path

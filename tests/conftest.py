@@ -6,6 +6,9 @@ import pytest
 from taster import direct
 from taster.services import ServiceError
 
+# This suite runs inside the sample project after its own dependencies are prepared.
+collect_ignore = ["fixtures/python-shop/test_shop.py"]
+
 
 @pytest.fixture(autouse=True)
 def no_internet(monkeypatch):
