@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import io
+import json
 import os
 import re
 import shlex
@@ -12,6 +13,8 @@ import tarfile
 import tomllib
 from dataclasses import dataclass, replace
 from pathlib import Path
+
+from .kinds import JAVASCRIPT, PYTHON, Kind
 
 # Never copied into the clean machine, even when tracked by git.
 _SECRET = re.compile(r"(^|/)(\.env(\..+)?|\.netrc|id_[a-z0-9]+|credentials.*\.json|service-account.*\.json|.+\.(pem|key|p12))$")
@@ -24,6 +27,8 @@ _FOR_TESTS_FILES = ("requirements-dev.txt", "requirements-test.txt")
 _SETUP = re.compile(r"(^|/)(pyproject\.toml|setup\.py|setup\.cfg|Pipfile|[\w.-]*\.lock|[\w.-]*(requirements|constraints)[\w.-]*\.(txt|in)|requirements/[^/]+)$")
 MAX_PROJECT_BYTES = 200 * 1024 * 1024
 _TOO_LARGE = "the project is larger than 200 MB"
+_LOCKS = {"pnpm-lock.yaml": "pnpm", "yarn.lock": "yarn", "bun.lock": "bun", "bun.lockb": "bun"}
+_NPM_LOCKS = ("npm-shrinkwrap.json", "package-lock.json")
 
 
 class ProjectError(Exception):
@@ -38,15 +43,38 @@ class Project:
     manifest: str  # the file a new dependency is written to
     snapshot: tuple[tuple[str, bytes, int], ...] | None = None  # (path, content, mode) of the last commit, used instead of the disk
     by_hand: str | None = None  # the install command, when a person gave one
+    kind: Kind = PYTHON
+    lock: str = ""
+    manager: str = ""
+    test_by_hand: str | None = None
 
     @classmethod
-    def load(cls, root: Path, install: str | None = None, test: str | None = None) -> "Project":
+    def load(cls, root: Path, install: str | None = None, test: str | None = None, kind: Kind | None = None) -> "Project":
         root = root.resolve()
         if not root.is_dir():
             raise ProjectError(f"{root} is not a folder")
-        read = {f: (root / f).read_text(encoding="utf-8", errors="replace") for f in ("pyproject.toml", "requirements.txt", *_FOR_TESTS_FILES) if (root / f).is_file()}
+        python = ("pyproject.toml", "requirements.txt")
+        js = (root / "package.json").is_file()
+        if kind is None and js and any((root / name).is_file() for name in python):
+            raise ProjectError("both Python and JavaScript files are here. Choose --js or --python")
+        if kind is JAVASCRIPT or js and kind is None:
+            if not js:
+                raise ProjectError("no package.json here")
+            names = {f for f in (*_NPM_LOCKS, *_LOCKS) if (root / f).is_file()}
+            return cls._npm(root, (root / "package.json").read_bytes(), names, install, test)
+        read = {f: (root / f).read_text(encoding="utf-8", errors="replace") for f in (*python, *_FOR_TESTS_FILES) if (root / f).is_file()}
         command, manifest = _how_to_install(read)
         return cls(root, install or command, test or "python -m pytest -q", manifest, by_hand=install)
+
+    @classmethod
+    def _npm(cls, root: Path, text: bytes, names: set[str], install: str | None, test: str | None) -> "Project":
+        data = package_json(text)
+        script = data.get("scripts", {}).get("test")
+        has_tests = isinstance(script, str) and script.strip() and "no test specified" not in script.lower()
+        lock = next((f for f in _NPM_LOCKS if f in names), "")
+        manager = "npm" if lock else next((v for k, v in _LOCKS.items() if k in names), "npm")
+        return cls(root, install or ("npm ci" if lock else "npm install"), test or ("npm test" if has_tests else ""),
+                   "package.json", by_hand=install, kind=JAVASCRIPT, lock=lock, manager=manager, test_by_hand=test)
 
     def as_committed(self) -> "Project":
         """The project as last committed. What an agent wrote since may already need the library being judged."""
@@ -61,6 +89,12 @@ class Project:
                 (m.name.removeprefix("./"), archive.extractfile(m).read(), 0o755 if m.mode & 0o100 else 0o644)
                 for m in archive.getmembers() if m.isfile() and _may_travel(m.name)
             )
+        if self.kind is JAVASCRIPT:
+            data = {name: text for name, text, _ in files}
+            if self.manifest not in data:
+                raise ProjectError("the last commit has no package.json to try this in")
+            project = self._npm(self.root, data[self.manifest], set(data), self.by_hand, self.test_by_hand)
+            return replace(project, snapshot=files)
         try:  # how to install it comes from the commit too, not from what was changed since
             command, manifest = _how_to_install({name: data.decode("utf-8", "replace") for name, data, _ in files if "/" not in name})
         except ProjectError:
@@ -113,7 +147,8 @@ class Project:
         """Everything that decides what installing the project gives: the setup files, and which files exist."""
         contents = self._contents()
         parts = ["\n".join(sorted(contents)).encode("utf-8", "surrogateescape")]
-        parts += [contents[name][0] for name in sorted(contents) if _SETUP.search(name)]
+        parts += [contents[name][0] for name in sorted(contents)
+                  if _SETUP.search(name) or Path(name).name in ("package.json", *_NPM_LOCKS, *_LOCKS)]
         return hashlib.sha256(b"\0".join(hashlib.sha256(p).digest() for p in parts)).digest()
 
     def tar(self) -> bytes:
@@ -131,6 +166,10 @@ class Project:
     def add_dependency(self, requirement: str) -> str:
         """Write one requirement into the manifest and return the new text's path. Changes nothing else."""
         path = self.root / self.manifest
+        if self.kind is JAVASCRIPT:
+            text = path.read_bytes().decode("utf-8")
+            path.write_bytes(npm_dependency(text, requirement).encode())
+            return self.manifest
         text = path.read_text(encoding="utf-8")
         if self.manifest == "requirements.txt":
             path.write_text(text + ("" if text.endswith("\n") or not text else "\n") + requirement + "\n", encoding="utf-8")
@@ -149,6 +188,31 @@ class Project:
             raise ProjectError("adding the requirement would have changed other settings")
         path.write_text(new, encoding="utf-8")
         return self.manifest
+
+
+def package_json(text: str | bytes) -> dict:
+    try:
+        data = json.loads(text)
+    except ValueError as error:
+        raise ProjectError("package.json isn't valid JSON") from error
+    if not isinstance(data, dict) or any(not isinstance(data.get(k, {}), dict) for k in ("scripts", "dependencies")):
+        raise ProjectError("package.json needs an object with named scripts and dependencies")
+    return data
+
+
+def npm_dependency(text: str, requirement: str) -> str:
+    data = package_json(text)
+    name, _, spec = JAVASCRIPT.library(requirement).groups()
+    deps = data.setdefault("dependencies", {})
+    deps[name] = spec
+    # npm compares names in English, with punctuation before digits and letters.
+    punctuation = str.maketrans({c: chr(i) for i, c in enumerate("_-./@~")})
+    data["dependencies"] = dict(sorted(deps.items(), key=lambda pair: pair[0].lower().translate(punctuation)))
+    pad = re.search(r'\n([ \t]*)"', text)
+    indent = pad[1] if pad else "  " if "\n" in text.rstrip() else None
+    newline = "\r\n" if "\r\n" in text else "\n"
+    body = json.dumps(data, ensure_ascii=False, indent=indent)
+    return body.replace("\n", newline) + (newline if text.endswith("\n") else "")
 
 
 def _how_to_install(read: dict[str, str]) -> tuple[str, str]:
@@ -205,6 +269,8 @@ def _group(groups: dict, name: str, seen: tuple[str, ...] = ()) -> list[str]:
 
 
 def _may_travel(name: str) -> bool:
+    if set(Path(name).parts) & {"node_modules", ".npmrc"}:
+        return False
     return not _SECRET.search(name) or bool(_SECRET_OK.search(name))
 
 

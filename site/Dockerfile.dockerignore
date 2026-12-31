@@ -9,6 +9,10 @@
 !src/taster/trial.py
 !src/taster/project.py
 !src/taster/versions.py
+!src/taster/kinds.py
+!src/taster/semver.py
+!src/taster/npm.py
+!src/taster/hook.js
 !site/server.py
 !site/index.html
 !site/style.css

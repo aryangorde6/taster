@@ -8,23 +8,19 @@ from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field, replace
 
-from . import checks, instead
+from . import checks, instead, npm
+from .kinds import JAVASCRIPT, PYTHON, Kind
 from .checks import ASK, BLOCK, NOTE, Finding
 from .project import Project
 from .services import LimitReached, ServiceError, Services
-from .trial import CleanMachine, Package, Step, key
+from .trial import CleanMachine, Package, Step
 
 ADD, REFUSE, ASK_PERSON = "add", "refuse", "ask"
 MAX_TRIES = 3
-_WANT = re.compile(r"^([A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?)(\[[A-Za-z0-9,._ -]+\])?((?:\s*(?:[<>=!~]=|[<>])\s*[A-Za-z0-9.*+!_-]+\s*,?)*)$")
 
 
-def library(want: str) -> re.Match:
-    """Split "name[extra]>=1" into its three parts, or say that it isn't one."""
-    parsed = _WANT.match(want.strip())
-    if not parsed:
-        raise ValueError(f"{want.strip()!r} isn't a library name with an optional version")
-    return parsed
+def library(want: str, kind: Kind = PYTHON) -> re.Match:
+    return kind.library(want)
 
 
 @dataclass
@@ -55,8 +51,15 @@ class Report:
     instead: "Instead | None" = None
     instead_note: str = ""  # what else is known about replacing it, or why nothing is offered
 
+    kind: Kind = PYTHON
+    lock_text: str = field(default="", repr=False)
+
+    @property
+    def to_add(self) -> str:
+        return "npm install " + self.requirement if self.kind is JAVASCRIPT else self.requirement
+
     def as_dict(self) -> dict:
-        return asdict(self, dict_factory=lambda pairs: {k: v for k, v in pairs if k != "description"})  # whole pages of text
+        return asdict(self, dict_factory=lambda pairs: {k: v for k, v in pairs if k not in ("description", "lock_text")})  # whole pages of text
 
 
 @dataclass
@@ -70,12 +73,16 @@ class Instead:
 
 class Taster:
     def __init__(self, project: Project, services: Services, say: Callable[[Event], None] = lambda _: None,
-                 machine: Callable[[], CleanMachine] = CleanMachine):
-        self.project, self.services, self.say, self.machine = project, services, say, machine
+                 machine: Callable[[], CleanMachine] | None = None):
+        self.project, self.services, self.say = project, services, say
+        self.kind = project.kind
+        self.machine = machine or (npm.NpmMachine if self.kind is JAVASCRIPT else CleanMachine)
+        if hasattr(services, "kind"):
+            services.kind = self.kind
 
     def consider(self, want: str) -> Report:
         want = want.strip()
-        report, parsed = Report(want, self.project.root.name), library(want)
+        report, parsed = Report(want, self.project.root.name, kind=self.kind), self.kind.library(want)
         report.calls = getattr(self.services, "calls", report.calls)
         with self.machine() as machine:
             machine.load(self.project)
@@ -92,12 +99,16 @@ class Taster:
 
     def _look(self, report: Report, machine: CleanMachine, before, want: str, closely: bool = False) -> Report:
         """Check one library and, if nothing speaks against it, try it. `closely` is for one Taster suggests itself."""
-        parsed = library(want)
+        parsed = self.kind.library(want)
+        key = self.kind.key
         name, extras = parsed[1], parsed[2] or ""
         asked, floors = want, {}
         for _ in range(MAX_TRIES):
             packages, step = self._time(report, f"Work out what {asked} brings", lambda: machine.resolve(asked, *floors.values()))
             if not step.ok:
+                if report.skipped and "ETARGET" in step.output:
+                    report.dead_end = True
+                    return _end(report, REFUSE, report.skipped[-1] + ". No fixed version is listed on npm")
                 return self._not_found(report, name, step, machine)
             report.packages = packages
             main = next((p for p in packages if key(p.name) == key(name)), None)
@@ -110,12 +121,20 @@ class Taster:
             blocks = [f for f in report.findings if f.level == BLOCK]
             if not blocks:
                 break
+            if self.kind is JAVASCRIPT:
+                retry = npm.retry(asked, main, blocks)
+                if not retry:
+                    report.dead_end = True
+                    return _end(report, REFUSE, blocks[0].text)
+                report.skipped.append(blocks[0].text)
+                asked = retry
+                continue
             if any(not f.fixed_in for f in blocks):
                 report.dead_end = True
                 return _end(report, REFUSE, next(f.text for f in blocks if not f.fixed_in))
             report.skipped.append(blocks[0].text)
             for package in {f.package for f in blocks}:
-                best = max((f.fixed_in for f in blocks if f.package == package), key=checks.order)
+                best = max((f.fixed_in for f in blocks if f.package == package), key=self.kind.order)
                 if key(package) == key(name):
                     asked = f"{name}{extras}>={best}"
                 else:
@@ -125,8 +144,10 @@ class Taster:
             return _end(report, REFUSE, f"No version of {name} without a serious security hole after {MAX_TRIES} tries")
 
         known = before.failed if not before.ok and before.passed else frozenset()  # these fail without the library too
-        if not before.ok and not known:  # the three services had nothing against it, but a trial would show nothing
-            if before.timed_out:
+        if not self.project.test or not before.ok and not known:  # the three services had nothing against it, but a trial would show nothing
+            if not self.project.test:
+                why = "No test script is set in package.json. Name a test command with --test"
+            elif before.timed_out:
                 why = "The project's own tests don't finish in time, even without the library"
             elif "no tests ran" in before.output:
                 why = "No tests ran in this project, so nothing would show whether the library fits. Name another test command with --test"
@@ -135,6 +156,12 @@ class Taster:
             return _end(report, ASK_PERSON, why, Finding(ASK, "Clean machine", before.tail(6) or why))
         report.tried = True
         step = self._time(report, f"Install {main.pin} with the network off", lambda: machine.install(packages))
+        if not step.ok and self.kind is JAVASCRIPT:
+            why = f"{main.pin} may need to fetch or build something while installing with the network off"
+            if any(p.has_install_script for p in packages):
+                report.findings += _observations(machine.probe([]))
+            secret = next((f for f in report.findings if f.level == BLOCK), None)
+            return _end(report, REFUSE if secret else ASK_PERSON, secret.text if secret else why, Finding(ASK, "Clean machine", why))
         if not step.ok:
             return _end(report, REFUSE, f"{main.pin} doesn't install next to this project", Finding(BLOCK, "Clean machine", step.tail(6)))
         probe = self._time(report, "Import it and watch what it reaches for", lambda: machine.probe([p.name for p in packages]))
@@ -152,7 +179,12 @@ class Taster:
             report.findings.append(Finding(ASK if known else BLOCK, "Clean machine", text))
         if not after.timed_out and (after.ok or known) and (after.passed or 0) < (before.passed or 0):
             report.findings.append(Finding(ASK, "Clean machine", f"{before.passed} tests passed before, {after.passed} after"))
-        report.requirement = f"{name}{extras}>={main.version}" if not parsed[3] or asked != want else re.sub(r"\s+", "", want)
+        report.requirement = self.kind.requirement(want, main.version, asked != want)
+        if self.project.lock:
+            report.lock_text = getattr(machine, "lock_text", "")
+        if self.project.manager not in ("", "npm"):
+            note = f"Tried package.json with npm. Take just package.json, then run {self.project.manager} install"
+            report.findings.append(Finding(NOTE, "Clean machine", note))
         if floors:  # one new line wouldn't bring the same packages again
             report.findings.append(Finding(ASK, "Clean machine", f"It was tried together with {', '.join(floors.values())}, because it brings an older one with a security hole by itself. Both lines have to go in"))
         return self._decide(report, main)
@@ -173,7 +205,10 @@ class Taster:
         """Other projects had the same problem. Find what they moved to, and try that in this project."""
         started, what = time.monotonic(), f"Look for projects that moved away from {name} (Exa)"
         try:
-            moves = instead.read(name, self.services.moves(name))
+            search = self.services.moves
+            if self.kind is JAVASCRIPT and not any(p.deprecated for p in report.packages if p.name == name):
+                search = getattr(self.services, "vulnerable_moves", search)
+            moves = instead.read(name, search(name), self.kind)
             self._event(report, Event(what, True, time.monotonic() - started, "" if moves else "none found"))
             started, what = time.monotonic(), "Look up who those projects are (GitHub)"
             records = self.services.repositories([m.project for m in moves]) if moves else []
@@ -183,13 +218,13 @@ class Taster:
             self._event(report, Event(what, False, time.monotonic() - started, error.message))
             report.instead_note = f"Taster couldn't look for a replacement: {error.service} gave no answer ({error.message})"
             return
-        options, own = instead.rank(moves, records)
+        options, own = instead.rank(moves, records, self.kind)
         if own:
-            report.instead_note = f"{_names(own.projects)} went back to Python's own tools instead, which adds no library"
+            report.instead_note = f"{_names(own.projects)} went back to {self.kind.own} tools instead, which adds no library"
         elif not options:
             report.instead_note = f"Taster knows no replacement: it found no library that {instead.PROJECTS} known projects moved to"
         for option in options[:2]:
-            other = Report(option.name, report.project, tests_before=report.tests_before)
+            other = Report(option.name, report.project, tests_before=report.tests_before, kind=self.kind)
             self._look(other, machine, before, option.name, closely=True)
             report.events += other.events
             other.events = []
@@ -204,7 +239,7 @@ class Taster:
 
     def _check(self, report: Report, main: Package, packages: list[Package], closely: bool = False) -> list[Finding]:
         """Ask the three services at once. One that doesn't answer becomes a question, not a pass."""
-        page = f"https://pypi.org/project/{main.name}/{main.version}/"
+        page = main.kind.page(main.name, main.version)
         repo = checks.github_repository(main)
 
         def holes() -> list[Finding]:
@@ -245,6 +280,14 @@ class Taster:
 
     def _not_found(self, report: Report, name: str, step: Step, machine: CleanMachine) -> Report:
         """pip found nothing it may install: the name or the version doesn't exist, or it comes only as source code."""
+        if self.kind is JAVASCRIPT:
+            if "E404" in step.output and not step.timed_out:
+                why = f"There is no library called {name} on npm"
+                return _end(report, REFUSE, why, Finding(BLOCK, "npm", why, self.kind.page(name)))
+            why = f"npm couldn't work out what {name} brings"
+            if "ETARGET" in step.output:
+                why = f"npm has no release that fits {report.want}" + (f". The last ones are {step.note}" if step.note else "")
+            return _end(report, ASK_PERSON, why, Finding(ASK, "npm", why, self.kind.page(name)))
         url, output = f"https://pypi.org/project/{name}/", step.tail(4)
         others = re.search(r"\(from versions: (?!none)([^)]+)\)", step.output)
         why = ""
@@ -299,7 +342,7 @@ class Taster:
 def own_words(services: Services, package: Package, page: str, closely: bool = False) -> list[Finding]:
     """What a library's own page says about its future. Looking closely, also its README on GitHub, where a warning often is."""
     repo = checks.github_repository(package)
-    sources, limit = [(page, "PyPI", lambda: package.description)], ""
+    sources, limit = [(page, package.kind.value, lambda: package.description)], ""
     if closely and repo:
         sources.append((f"https://github.com/{'/'.join(repo)}", "GitHub", lambda: services.readme(*repo)))
     for link, second, other_way in sources:
@@ -326,18 +369,35 @@ def _names(projects) -> str:
     return names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
 
 
-def _behaviour(probe, main: Package) -> list[Finding]:
+def _observations(probe) -> list[Finding]:
     found = []
     for item in probe.seen:
+        when = "Installing it" if item.get("phase") == "install" else "Just importing it"
         if item["kind"] == "secret":
-            found.append(Finding(BLOCK, "Clean machine", f"Just importing it opened a key file (~/{item['detail']}), from {item['by']}"))
+            found.append(Finding(BLOCK, "Clean machine", f"{when} opened a key file (~/{item['detail']}), from {item['by']}"))
         elif item["kind"] == "network":
-            found.append(Finding(ASK, "Clean machine", f"Just importing it tried to reach {item['detail']}, from {item['by']}"))
+            found.append(Finding(ASK, "Clean machine", f"{when} tried to reach {item['detail']}, from {item['by']}"))
         else:
-            found.append(Finding(ASK, "Clean machine", f"Just importing it started a program ({item['detail']}), from {item['by']}"))
+            found.append(Finding(ASK, "Clean machine", f"{when} started a program ({item['detail']}), from {item['by']}"))
+    return found
+
+
+def _behaviour(probe, main: Package) -> list[Finding]:
+    found = _observations(probe)
+    if main.kind is JAVASCRIPT and main.name.startswith("@types/"):
+        return found + [Finding(NOTE, "Clean machine", f"{main.name} supplies types only")]
     for module, error in probe.errors.items():
+        if main.kind is JAVASCRIPT:
+            if re.search(r"\b(window|document|navigator) is not defined", error):
+                found.append(Finding(NOTE, "Clean machine", f"{module} needs a browser. The project's tests decide"))
+                continue
+            if main.command_only and re.search(r"Cannot find (module|package)|No .exports.", error):
+                found.append(Finding(NOTE, "Clean machine", f"{module} supplies a command only"))
+                continue
         found.append(Finding(ASK, "Clean machine", f"`import {module}` fails: {error}"))
-    if not probe.modules:
+    if not probe.modules and main.command_only:
+        found.append(Finding(NOTE, "Clean machine", f"{main.name} supplies a command only"))
+    elif not probe.modules:
         found.append(Finding(ASK, "Clean machine", f"There is nothing in {main.name} that Taster can import, so how it behaves isn't known"))
     if not found:
         found.append(Finding(NOTE, "Clean machine", f"Importing {main.name} opened no key files, used no network and started no programs"))

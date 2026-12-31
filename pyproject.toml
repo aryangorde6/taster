@@ -20,7 +20,7 @@ taster = "taster.cli:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-taster = ["probe.py"]
+taster = ["probe.py", "hook.js"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -11,6 +11,7 @@ from pathlib import Path
 from . import __version__, guard, pull
 from .agent import ADD, ASK_PERSON, REFUSE, Event, Report, Taster, library
 from .checks import ASK, BLOCK
+from .kinds import JAVASCRIPT, PYTHON
 from .produck import ProduckServices
 from .project import Project, ProjectError
 from .services import ServiceError
@@ -35,7 +36,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--version", action="version", version=__version__)
     commands = parser.add_subparsers(dest="command", required=True)
     add = commands.add_parser("add", help="check and try a library, then hand the change over")
-    add.add_argument("library", help="for example httpx, or 'httpx==0.28.1'")
+    add.add_argument("library", help="for example httpx, 'httpx==0.28.1' or 'dayjs@^1'")
+    language = add.add_mutually_exclusive_group()
+    language.add_argument("--js", dest="kind", action="store_const", const=JAVASCRIPT, help="use package.json")
+    language.add_argument("--python", dest="kind", action="store_const", const=PYTHON, help="use the Python project")
     add.add_argument("--project", type=Path, default=Path("."), help="the project it is for (default: this folder)")
     add.add_argument("--install", help="how to install the project, when Taster guesses wrong")
     add.add_argument("--test", help="how to run its tests, when Taster guesses wrong")
@@ -55,8 +59,8 @@ def main(argv: list[str] | None = None) -> int:
 
     say = (lambda event: None) if args.json else _say
     try:
-        library(args.library)  # before anything connects or starts
-        project = Project.load(args.project, args.install, args.test)
+        project = Project.load(args.project, args.install, args.test, args.kind)
+        library(args.library, project.kind)  # before anything connects or starts
         if args.branch or args.pull_request:
             pull.ready(project)
         report = Taster(project, _services(), say).consider(args.library)
@@ -127,7 +131,7 @@ def _show(report: Report, where: str) -> str:
     if where:
         lines += ["", f"  Handed over: {where}"]
     elif report.verdict == ADD:
-        lines += ["", f"  To add: {report.requirement}"]
+        lines += ["", f"  To add: {report.to_add}"]
     return "\n".join(lines)
 
 
@@ -141,7 +145,8 @@ def _show_another(report: Report) -> list[str]:
     lines = ["", f"{title}  {_clean(other.name)}: {_clean(other.report.headline)}", ""]
     lines += [f"  + {_clean(p['name'])} ({p['stars']:,} stars) moved to it  {_clean(p['link'])}" for p in other.projects[:5]]
     lines.append(f"  It is a different library, so code written for {_clean(report.want)} has to change.")
-    return lines + ([f"  To add: {other.report.requirement}"] if good else []) + note
+    lines += [f"  {_clean(f.text)}" for f in other.report.findings if "then run " in f.text]
+    return lines + ([f"  To add: {other.report.to_add}"] if good else []) + note
 
 
 def _clean(text: str) -> str:

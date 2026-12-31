@@ -6,7 +6,8 @@ import re
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
-from .trial import Package, key
+from .kinds import JAVASCRIPT
+from .trial import Package
 from .versions import admits, order
 
 BLOCK, ASK, NOTE = "block", "ask", "note"  # stops it, needs a person, worth knowing
@@ -46,6 +47,10 @@ def holes(packages: list[Package], answers: dict[tuple[str, str], list[dict]]) -
 
 def withdrawn(package: Package) -> list[Finding]:
     """A release its makers took back ("yanked"). pip still installs it when it is asked for by number."""
+    if package.deprecated:
+        words = " ".join(package.deprecated.split())[:400]
+        return [Finding(BLOCK, "npm", f"{package.pin} was deprecated by its makers: {words}",
+                        package.kind.page(package.name), package.name)]
     if not package.yanked:
         return []
     return [Finding(ASK, "PyPI", f"{package.pin} was withdrawn (yanked) by its makers", f"https://pypi.org/project/{package.name}/{package.version}/", package.name)]
@@ -112,10 +117,13 @@ def github_repository(package: Package) -> tuple[str, str] | None:
     """The repository the package's own metadata points to, preferring one with the same name."""
     pairs = []
     for link in package.links:
+        if package.kind is JAVASCRIPT:
+            link = re.sub(r"^(?:git\+)?(?:ssh://git@|git://|git@)?github\.com[:/]|^github:", "https://github.com/", link.removeprefix("git+"))
         match = re.match(r"https?://(?:www\.)?github\.com/([\w.-]+)/([\w.-]+)", link)
         if match and match[1].lower() not in ("sponsors", "orgs", "users"):
             pairs.append((match[1], match[2].removesuffix(".git")))
-    return next((p for p in pairs if key(p[1]) == key(package.name)), pairs[0] if pairs else None)
+    key = package.kind.key
+    return next((p for p in pairs if key(p[1]) == key(package.name.rsplit("/", 1)[-1])), pairs[0] if pairs else None)
 
 
 def _same_hole(records: list[dict]) -> list[list[dict]]:
@@ -134,11 +142,14 @@ def _same_hole(records: list[dict]) -> list[list[dict]]:
 
 
 def _fixed_after(group: list[dict], package: Package) -> str:
+    key, order = package.kind.key, package.kind.order
+    types = {"ECOSYSTEM", "SEMVER"} if package.kind is JAVASCRIPT else {"ECOSYSTEM"}
     fixes = {
         event["fixed"]
         for record in group for affected in record.get("affected", [])
         if key(affected.get("package", {}).get("name", "")) == key(package.name)
-        for span in affected.get("ranges", []) if span.get("type") == "ECOSYSTEM"
+        if affected["package"].get("ecosystem", package.kind) == package.kind
+        for span in affected.get("ranges", []) if span.get("type") in types
         for event in span.get("events", []) if "fixed" in event
     }
     later = [f for f in fixes if order(f) > order(package.version)]

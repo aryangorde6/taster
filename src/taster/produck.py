@@ -18,6 +18,7 @@ from collections.abc import Callable
 from pathlib import Path
 from urllib.request import build_opener
 
+from .kinds import PYTHON, Kind
 from .router import Router, _NoRedirect
 from .services import LimitReached, ServiceError
 
@@ -59,15 +60,15 @@ _HOLES = """async () => {
     id: v.id, aliases: v.aliases || [], summary: v.summary || "", withdrawn: v.withdrawn || null,
     database_specific: { severity: (v.database_specific || {}).severity || null },
     affected: (v.affected || []).map(a => ({
-      package: { name: (a.package || {}).name || "" },
-      ranges: (a.ranges || []).filter(r => r.type === "ECOSYSTEM").map(r => ({ type: r.type, events: r.events })),
+      package: { name: (a.package || {}).name || "", ecosystem: (a.package || {}).ecosystem },
+      ranges: (a.ranges || []).filter(r => ["ECOSYSTEM", "SEMVER"].includes(r.type)).map(r => ({ type: r.type, events: r.events })),
     })),
   });
   return Promise.all(packages.map(async ([name, version]) => {
     const vulns = [];
     let page_token;
     for (let page = 0; page < 10; page++) {
-      const body = { package: { name, ecosystem: "PyPI" }, version, ...(page_token ? { page_token } : {}) };
+      const body = { package: { name, ecosystem: %s }, version, ...(page_token ? { page_token } : {}) };
       const reply = await produck.call({ route_id, body });
       if (reply.status !== 200) return { name, version, status: reply.status };
       // No holes is an empty object. Nothing at all, or half an answer, is no answer.
@@ -157,7 +158,8 @@ _REPOSITORY_NAME = re.compile(r"[\w.-]+/[\w.-]+")
 
 
 class ProduckServices:
-    def __init__(self, router: Router, wait: Callable[[float], None] = time.sleep, keep: Path | None = None):
+    def __init__(self, router: Router, wait: Callable[[float], None] = time.sleep, keep: Path | None = None, kind: Kind = PYTHON):
+        self.kind = kind
         self.router, self.wait, self.keep = router, wait, keep
         self.calls: list[dict] = []  # every call made, for the report
         self._usable: dict[str, str] | None = None
@@ -181,7 +183,7 @@ class ProduckServices:
         route = self._routes("holes")[0]
         for attempt in range(1, TRIES + 1):
             left = [p for p in packages if p not in found]
-            answers = self._run("execute", "OSV", route, _HOLES % (json.dumps(left), json.dumps(route)))
+            answers = self._run("execute", "OSV", route, _HOLES % (json.dumps(left), json.dumps(route), json.dumps(self.kind)))
             answers = [a for a in answers if isinstance(a, dict)] if isinstance(answers, list) else []
             found |= {(a.get("name"), a.get("version")): a["vulns"] for a in answers if a.get("status") == 200 and isinstance(a.get("vulns"), list)}
             left = [p for p in packages if p not in found]  # by what was asked, so a package missing from the answer counts too
@@ -207,9 +209,13 @@ class ProduckServices:
 
         return tuple(self._kept("page", url, read))
 
-    def moves(self, name: str) -> list[dict]:
-        ask = [f"Replace {name} with", f"merged pull request: migrate from {name} to another Python library"]
-        return self._kept("moves", name, lambda: self._first("moves", lambda route: _MOVES % (json.dumps(ask), json.dumps(route)), "hits")["hits"])
+    def vulnerable_moves(self, name: str) -> list[dict]:
+        return self.moves(name, vulnerable=True)
+
+    def moves(self, name: str, vulnerable: bool = False) -> list[dict]:
+        ask = self.kind.searches(name, vulnerable)
+        about = name if self.kind is PYTHON else f"{self.kind}/{vulnerable}/{name}"
+        return self._kept("moves", about, lambda: self._first("moves", lambda route: _MOVES % (json.dumps(ask), json.dumps(route)), "hits")["hits"])
 
     def readme(self, owner: str, name: str) -> str:
         try:

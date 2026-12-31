@@ -34,3 +34,28 @@ def small_project(tmp_path):
     )
     (root / ".env").write_text("REAL_SECRET=must-never-be-copied\n")
     return root
+
+
+@pytest.fixture(scope="session", autouse=True)
+def isolated_docker_cache(request):
+    """Docker tests share only their own stores. Never expire a developer's cached project."""
+    if not any(item.get_closest_marker("docker") for item in request.session.items):
+        yield
+        return
+    import shutil
+    import subprocess
+    import uuid
+
+    from taster import trial
+
+    label = "taster-test-" + uuid.uuid4().hex
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(trial, "STORE", label)
+        yield
+        if not shutil.which("docker"):
+            return
+        volumes = subprocess.run(["docker", "volume", "ls", "-q", "--filter", "label=taster=1", "--filter", f"label={label}=1"],
+                                 capture_output=True, text=True, timeout=60)
+        for name in volumes.stdout.splitlines():
+            if name.startswith(label + "-"):
+                subprocess.run(["docker", "volume", "rm", name], check=True, capture_output=True, timeout=60)

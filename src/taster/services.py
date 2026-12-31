@@ -20,7 +20,7 @@ class LimitReached(ServiceError):
 
 class Services(Protocol):
     def holes(self, packages: list[tuple[str, str]]) -> dict[tuple[str, str], list[dict]]:
-        """OSV records for each (name, version) on PyPI."""
+        """OSV records for each (name, version) in the selected registry."""
 
     def repository(self, owner: str, name: str) -> dict | None:
         """GitHub's record of one repository, or None when there is no such repository."""

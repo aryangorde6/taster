@@ -2,7 +2,7 @@
 
 Rules this file keeps:
 - Nothing from this computer is mounted. Files go in as a tar stream, results come out as text.
-- New packages come as wheels only, so no setup script ever runs.
+- Python packages come as wheels only. npm may run new install scripts only offline.
 - From the moment a new package is installed, the machine has no network.
 - Every container and the volume are removed at the end, also after an error.
 - Only the project's own installed libraries are kept for a day, to save time. They are copied out of
@@ -24,6 +24,7 @@ from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 
+from .kinds import PYTHON, Kind
 from .project import Project
 
 IMAGE = "python:3.12"
@@ -31,6 +32,7 @@ USER = "1000:1000"
 _PIN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*==[A-Za-z0-9][A-Za-z0-9.!+_-]*$")
 _OUTPUT_LIMIT = 20_000
 KEEP_SECONDS = 24 * 3600
+STORE = "taster-kept"
 # Decoy keys. They open nothing. A package that reads one while being imported is after real ones.
 DECOYS = (".aws/credentials", ".ssh/id_rsa", ".netrc", ".config/gh/hosts.yml", ".git-credentials", ".pypirc")
 
@@ -71,10 +73,14 @@ class Package:
     links: tuple[str, ...] = ()  # the web addresses its own metadata gives
     description: str = field(default="", repr=False, compare=False)  # the text of its page on PyPI, as pip gets it
     yanked: bool = False  # its makers took this release back
+    kind: Kind = PYTHON
+    deprecated: str = ""
+    has_install_script: bool = False
+    command_only: bool = False
 
     @property
     def pin(self) -> str:
-        return f"{self.name}=={self.version}"
+        return self.kind.pin(self.name, self.version)
 
 
 @dataclass
@@ -88,6 +94,11 @@ class Probe:
 
 class CleanMachine:
     """One volume and a series of short-lived containers on it. Use it as a context manager."""
+
+    kind = PYTHON
+    environment = ()
+    cache_files = ("venv",)
+    prepare = "python -m venv /work/venv && . /work/venv/bin/activate"
 
     def __init__(self, image: str = IMAGE, memory: str = "1500m"):
         self.image, self.memory = image, memory
@@ -118,17 +129,19 @@ class CleanMachine:
 
     def install_project(self, command: str, timeout: int = 420) -> Step:
         """Install the project and its own libraries, or reuse today's copy when nothing about them changed."""
-        store = "taster-kept-" + hashlib.sha256(b"\0".join([self._shape, command.encode(), self.image.encode()])).hexdigest()[:20]
+        store = STORE + "-" + hashlib.sha256(b"\0".join([b"2", self._shape, command.encode(), self.image.encode()])).hexdigest()[:20]
         with _one_at_a_time():
             self._forget_old_stores()
             if self._volume_exists(store):
-                step = self._run("cp -a /kept/venv /work/venv", mount=f"{store}:/kept:ro")
+                restore = " && ".join(f"cp -a /kept/files/{path} /work/{path}" for path in self.cache_files)
+                step = self._run(restore, mount=f"{store}:/kept:ro")
                 if step.ok:
                     return replace(step, note="kept from an earlier run today")
-            step = self._run(f"python -m venv /work/venv && . /work/venv/bin/activate && {command}", network=True, timeout=timeout)
+            step = self._run(f"{self.prepare} && {command}", network=True, timeout=timeout)
             if step.ok and self._shape:
-                self._docker(["volume", "create", "--label", "taster-kept=1", "--label", f"made={int(time.time())}", store])
-                kept = self._run("cp -a /work/venv /kept/venv.new && mv /kept/venv.new /kept/venv", mount=f"{store}:/kept", root=True)
+                self._docker(["volume", "create", "--label", "taster=1", "--label", f"{STORE}=1", "--label", f"made={int(time.time())}", store])
+                save = f"cd /work && mkdir /kept/new && cp -a --parents {' '.join(self.cache_files)} /kept/new && mv /kept/new /kept/files"
+                kept = self._run(save, mount=f"{store}:/kept", root=True)
                 if not kept.ok:
                     subprocess.run(["docker", "volume", "rm", "-f", store], capture_output=True, timeout=60)
             return step
@@ -187,11 +200,8 @@ class CleanMachine:
 
     def probe(self, names: list[str]) -> Probe:
         script = (Path(__file__).parent / "probe.py").read_bytes()
-        decoys = " && ".join(
-            f"mkdir -p {shlex.quote(str(Path('/work/home', d).parent))} && echo decoy-not-a-real-key > /work/home/{d}" for d in DECOYS
-        )
         step = self._run(
-            f"{decoys} && cat > /tmp/probe.py && SITE=$(ls -d /work/venv/lib/python3*/site-packages) && "
+            f"{decoys()} && cat > /tmp/probe.py && SITE=$(ls -d /work/venv/lib/python3*/site-packages) && "
             f"python -I -S /tmp/probe.py $SITE /work/home {' '.join(shlex.quote(n) for n in names)}",
             stdin=script, timeout=180,
         )
@@ -214,6 +224,7 @@ class CleanMachine:
             "--volume", f"{self.id}:/work", "--workdir", "/work/project" if self._count > 1 else "/",
             "--env", "HOME=/work/home", "--env", "PIP_NO_CACHE_DIR=1", "--env", "PYTHONDONTWRITEBYTECODE=1",
         ]
+        args += [part for setting in self.environment for part in ("--env", setting)]
         args += ["--cap-add", "CHOWN", "--cap-add", "FOWNER", "--cap-add", "DAC_OVERRIDE"] if root else ["--user", USER]
         args += ["--volume", mount] if mount else []
         args += ["-i"] if stdin is not None else []
@@ -251,7 +262,7 @@ class CleanMachine:
 
     def _forget_old_stores(self) -> None:
         listed = subprocess.run(
-            ["docker", "volume", "ls", "--filter", "label=taster-kept=1", "--format", '{{.Name}} {{.Label "made"}}'],
+            ["docker", "volume", "ls", "--filter", f"label={STORE}=1", "--filter", "label=taster=1", "--format", '{{.Name}} {{.Label "made"}}'],
             capture_output=True, text=True, timeout=60,
         ).stdout
         for line in listed.splitlines():
@@ -273,8 +284,13 @@ def _one_at_a_time():
         yield
 
 
-def key(name: str) -> str:
-    return re.sub(r"[-_.]+", "-", name).lower()
+key = PYTHON.key
+
+
+def decoys() -> str:
+    return " && ".join(
+        f"mkdir -p {shlex.quote(str(Path('/work/home', d).parent))} && echo decoy-not-a-real-key > /work/home/{d}" for d in DECOYS
+    )
 
 
 def _first_json(text: str):
