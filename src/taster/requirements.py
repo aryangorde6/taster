@@ -11,7 +11,7 @@ from pathlib import Path
 
 from . import inventory
 from .kinds import PYTHON
-from .project import Project
+from .project import Project, _FOR_TESTS_FILES
 
 _EDITABLE = re.compile(r"(?:-e\s*|--editable[=\s]+)(\.(?:\[[\w.,-]+\])?)$")
 _INCLUDE = re.compile(r"(?:-r\s*|--requirement[=\s]+)(.+)$")
@@ -32,11 +32,13 @@ class Lists:
     def prepare(self, project: Project, names: set[str]) -> Project:
         if not self.files:
             return project
-        if "requirements.txt" not in self.files:
+        if set(self.files) == {"pyproject.toml"}:
             return inventory.include_extras(project, names)
         # Explicit arguments keep unsupported lines (including custom indexes)
         # out of the trial. Do not install from a partly understood file.
         args = self.arguments.copy()
+        if "-e" not in args and project.manifest == "pyproject.toml" and "-e" in shlex.split(project.install):
+            args += ["-e", "."]
         if "pytest" not in self.names:
             args.append("pytest")
         return replace(project, install="pip install " + shlex.join(args))
@@ -100,9 +102,9 @@ def read(project: Project) -> Lists:
             result.add(path, name)
             result.arguments.append(body)
 
-    text = contents("requirements.txt")
-    if text is not None:
-        visit("requirements.txt", text, {"requirements.txt"})
+    for filename in ("requirements.txt", *_FOR_TESTS_FILES):
+        if filename not in result.files and (text := contents(filename)) is not None:
+            visit(filename, text, {filename})
     config = contents("pyproject.toml")
     if config is not None:
         data = tomllib.loads(config)

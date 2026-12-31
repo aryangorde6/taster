@@ -82,7 +82,10 @@ def _packages(project, machine):
 def _health(row, main, machine, services, records):
     if main.kind is JAVASCRIPT:
         try:
-            main = machine.record(main)
+            record = machine.record(main)
+            if not record or record.pin != main.pin:
+                raise TrialError("npm didn't return the requested release")
+            main = record
         except (TrialError, ValueError, AttributeError):
             row.missing.append(f"npm gave no record for {main.pin}")
     row.findings += checks.withdrawn(main)
@@ -145,7 +148,9 @@ def _inspect(trees, machine, services, say):
         answers = services.holes(pins) if pins else {}
     except ServiceError as error:
         answers = error.known
-    valid = {k: value for k, value in (answers or {}).items() if isinstance(value, list)
+    if not isinstance(answers, dict):
+        answers = {}
+    valid = {k: value for k, value in answers.items() if isinstance(value, list)
              and all(isinstance(v, dict) and isinstance(v.get("id"), str) and v["id"].strip() for v in value)}
     say(Event(f"Look up {len(pins)} releases with OSV", all(k in valid for k in pins), time.monotonic() - start))
     rows, records = [], {}
@@ -180,7 +185,10 @@ def _inspect(trees, machine, services, say):
 
 def run(project: Project, services, say=lambda event: None):
     start = time.monotonic()
-    lists = requirements.read(project)
+    try:
+        lists = requirements.read(project)
+    except (OSError, ValueError, RuntimeError):
+        return 2, "Check incomplete: couldn't read the project's dependency lists"
     names = lists.names
     warnings = ["Check incomplete: " + warning for warning in lists.problems]
     members = guard_npm.members(project.root) if project.kind is JAVASCRIPT else []

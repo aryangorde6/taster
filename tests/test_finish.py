@@ -154,3 +154,20 @@ def test_missing_github_date(project, capsys):
     project.services.repo = {"pushed_at": None}
     assert cli.main(project.argv) == 2
     assert "last change unknown" in capsys.readouterr().out
+
+
+def test_keep_test_tools_in_an_editable_install(tmp_path):
+    (tmp_path / "requirements.txt").write_text("-e .\nmain\n")
+    (tmp_path / "requirements-dev.txt").write_text("pytest-cov\n")
+    (tmp_path / "requirements-test.txt").write_text("pytest>=8\n")
+    p = Project.load(tmp_path)
+    lists = requirements.read(p)
+    assert set(lists.names) == {"main", "pytest-cov", "pytest"}
+    command = lists.prepare(p, set(lists.names)).install
+    assert "pytest-cov" in command and "pytest>=8" in command and "-e ." in command
+
+
+def test_no_npm_record_never_looks_clean(project, monkeypatch, capsys):
+    monkeypatch.setattr(agent.npm.NpmMachine, "record", lambda *_: None)
+    assert cli.main(project.argv) == 2
+    assert "npm gave no record" in capsys.readouterr().out
