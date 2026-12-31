@@ -30,7 +30,7 @@ def declared(project: Project) -> dict[str, str]:
         data = package_json(text.removeprefix("\ufeff"))
         names = [name for section in _SECTIONS for name in data.get(section, {})]
     else:
-        lines = (text.splitlines() if project.manifest == "requirements.txt" else
+        lines = (text.splitlines() if project.manifest != "pyproject.toml" else
                  [line for group in _lists(tomllib.loads(text)) for line in group if isinstance(line, str)])
         names = [match[1] for line in lines if (match := _NAME.match(line))]
     if any(project.kind.library(name)[1] != name for name in names):
@@ -74,7 +74,7 @@ def swap(project: Project, old: str, requirement: str) -> bytes:
             raise ProjectError(f"can't safely change the requirement for {old}") from None
         return line[:m.start(1)] + requirement + line[len(body):]
 
-    if project.manifest == "requirements.txt":
+    if project.manifest != "pyproject.toml":
         return "".join(change(line) for line in text.splitlines(keepends=True)).encode()
     # Try one quoted value at a time. Only accept edits that reproduce the
     # intended parsed table, even with identical text in comments or metadata.

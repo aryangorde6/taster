@@ -76,3 +76,48 @@ def test_bad_include_reports_location(tmp_path, path):
     lists = requirements.read(Project.load(root))
     assert lists.names == {"inside": "inside"}
     assert "requirements.txt line 2" in lists.problems[0]
+
+
+def test_replace_editable_and_included_lists(tmp_path, monkeypatch):
+    import shlex
+    import sys
+
+    from test_agent import FakeMachine
+    from test_replace import git, repo
+
+    root = tmp_path / "app"
+    root.mkdir()
+    (root / "pyproject.toml").write_text('[project]\nname="app"\ndependencies=["other"]\n')
+    (root / "requirements.txt").write_text("-e .[dev]\nold\n-r more.txt\n")
+    (root / "more.txt").write_text("old==1 # keep\n")
+    (root / "app.py").write_text("import old")
+    repo(root)
+    editor = tmp_path / "edit.py"
+    editor.write_text("from pathlib import Path\nPath('app.py').write_text('import new')")
+    argv = ["replace", "old", "--with", "new", "--branch", "--project", str(root),
+            "--agent", shlex.join([sys.executable, str(editor)])]
+
+    class Python(FakeMachine):
+        kind = PYTHON
+        prepare = "venv"
+        changed = False
+
+        def load(self, project):
+            self.project = project
+
+        def _run(self, command, **kw):
+            if command.startswith("venv"):
+                assert "new>=1.0" in command and "old" not in command
+                assert b"new>=1.0" in self.project._contents()["more.txt"][0]
+                self.changed = True
+            name = "new" if self.changed else "old"
+            return Step(True, 0, json.dumps([[name, "1.0", [], [], "https://github.com/o/lib", ""], {}]))
+
+    monkeypatch.setattr(cli, "_services", FakeServices)
+    monkeypatch.setattr(agent, "CleanMachine", Python)
+    (root / "more.txt").write_text("old==2")
+    assert cli.main(argv) == 3
+    (root / "more.txt").write_text("old==1 # keep\n")
+    assert cli.main(argv) == 0
+    assert git(root, "show", "taster/replace-old:requirements.txt") == "-e .[dev]\nnew>=1.0\n-r more.txt"
+    assert git(root, "show", "taster/replace-old:more.txt") == "new>=1.0 # keep"

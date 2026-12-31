@@ -10,7 +10,7 @@ import time
 from dataclasses import replace
 from pathlib import Path
 
-from . import coder, inventory, pull
+from . import coder, inventory, pull, requirements
 from .agent import ADD, ASK_PERSON, Event, Instead, Report, Taster
 from .checks import BLOCK, NOTE
 from .kinds import JAVASCRIPT
@@ -59,10 +59,7 @@ def _same(before, after):
 
 def _fresh(machine, project, files, changed, checked, previous, main):
     """Only committed source is present during fetching. Copy edits with the network off."""
-    original = project._contents()
-    original[project.manifest] = files[project.manifest]
-    trial = replace(project, snapshot=_snapshot(original))
-    machine.load(trial)
+    machine.load(project)
     lock = ""
     if project.kind is JAVASCRIPT:
         plan = machine._run("npm install --package-lock-only --ignore-scripts", network=True, timeout=300)
@@ -77,7 +74,7 @@ def _fresh(machine, project, files, changed, checked, previous, main):
     else:
         # Pin what was checked. The editor's source isn't in the build context.
         pins = " ".join(shlex.quote(p.pin) for p in checked)
-        step = machine._run(f"{machine.prepare} && {trial.install} --only-binary :all: {pins}", network=True, timeout=420)
+        step = machine._run(f"{machine.prepare} && {project.install} --only-binary :all: {pins}", network=True, timeout=420)
         if not step.ok:
             raise TrialError("the changed project didn't install on a clean machine")
         actual = inventory.installed(machine)
@@ -138,19 +135,25 @@ def run(project, args, services, say=lambda event: None):
     for name in (args.library, args.choice):
         if name is not None and kind.library(name)[1] != name:
             raise ProjectError("give the library name without a version")
-    names = inventory.declared(project)
+    lists = requirements.read(project)
+    if lists.problems:
+        raise ProjectError(lists.problems[0])
+    names = lists.names
     old = names.get(kind.key(args.library))
     if not old:
         raise ProjectError(f"{args.library} isn't in {project.manifest}")
     if args.choice and kind.key(args.choice) in names:
         raise ProjectError(f"{args.choice} is already in {project.manifest}")
     pull.ready(project)
+    if lists.files and pull._git(project.root, "--literal-pathspecs", "status", "--porcelain", "--", *lists.files):
+        raise ProjectError("commit all dependency lists first")
     base = pull._git(project.root, "rev-parse", "HEAD")
     project = project.as_committed()
-    if (project.snapshot is None or old not in inventory.declared(project).values()
+    committed = requirements.read(project)
+    if (project.snapshot is None or lists != committed
             or project.lock and project.lock not in project.files() or pull._git(project.root, "rev-parse", "HEAD") != base):
         raise ProjectError("commit the project file and lock file first")
-    project = inventory.include_extras(project, {kind.key(old)})
+    project = lists.prepare(project, {kind.key(old)})
     taster = Taster(project, services(), say)
     with taster.machine() as machine:
         machine.load(project)
@@ -173,12 +176,18 @@ def run(project, args, services, say=lambda event: None):
     # Project hooks and editor settings must not run in the editing session.
     files = {name: data for name, data in project._contents().items()
              if not set(Path(name).parts) & {".claude", ".codex"}}
-    files[project.manifest] = inventory.swap(project, old, other.requirement), files[project.manifest][1]
+    manifests = {n for n, keys in lists.files.items() if kind.key(old) in keys} or {project.manifest}
+    for name in manifests:
+        source = replace(project, manifest=name)
+        files[name] = inventory.swap(source, old, other.requirement), files[name][1]
     with tempfile.TemporaryDirectory(prefix="taster-edit-") as folder:
         root = Path(folder) / "project"
         coder.write(root, files)
-        updated = inventory.include_extras(Project.load(root, kind=kind), {kind.key(main.name)})
-        trial = replace(project, install=updated.install)
+        updated = Project.load(root, kind=kind)
+        updated = requirements.read(updated).prepare(updated, {kind.key(main.name)})
+        staged = project._contents()
+        staged.update({name: files[name] for name in manifests})
+        trial = replace(project, install=updated.install, snapshot=_snapshot(staged))
         retry = None
         for _ in range(2):
             start = time.monotonic()
@@ -192,7 +201,7 @@ def run(project, args, services, say=lambda event: None):
             retry = after.output
         else:
             return 1, "couldn't replace it: tests failed or disappeared after two tries"
-        changes = {n: edited[n][0] if n in edited else None for n in changed | {project.manifest}}
+        changes = {n: edited[n][0] if n in edited else None for n in changed | manifests}
         if project.manager == "npm":
             if not lock.strip():
                 raise TrialError("the clean machine returned no npm lock file")

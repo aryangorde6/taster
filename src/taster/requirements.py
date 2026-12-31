@@ -36,7 +36,7 @@ class Lists:
             return inventory.include_extras(project, names)
         # Explicit arguments keep unsupported lines (including custom indexes)
         # out of the trial. Do not install from a partly understood file.
-        args = list(dict.fromkeys(self.arguments))
+        args = self.arguments.copy()
         if "pytest" not in self.names:
             args.append("pytest")
         return replace(project, install="pip install " + shlex.join(args))
