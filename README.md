@@ -21,15 +21,30 @@ USE THIS ONE  pyjwt: PyJWT==2.15.1 went in on a clean machine and all 8 tests st
   To add: pyjwt>=2.15.1
 ```
 
-<sub>Shortened. Asked for an old version with a hole that was fixed later, it moves to the fixed one by itself: [an example pull request](https://github.com/aryangorde6/taster-demo/pull/1).</sub>
+It does the same for JavaScript, in a folder with a `package.json`:
+
+```console
+$ taster add request
+
+DON'T ADD IT  request@2.88.2 was deprecated by its makers
+
+USE THIS ONE  got: got@16.3.2 went in on a clean machine and all 2 tests still pass
+
+  + node-red/node-red (24,061 stars) moved to it  https://github.com/node-red/node-red/pull/2952
+  + verdaccio/verdaccio (18,068 stars) moved to it
+  + ... 2 more known projects
+  To add: npm install got@^16.3.2
+```
+
+<sub>Both shortened. Asked for an old version with a hole that was fixed later, it moves to the fixed one by itself: [an example pull request](https://github.com/aryangorde6/taster-demo/pull/1).</sub>
 
 ## Why
 
-Coding agents add libraries from memory, and their memory is old. "Use the latest version" doesn't save you: on 30 December 2026, five of 140 well-known Python libraries had a serious security hole in their **newest** version, with no fix listed (`python-jose`, `ecdsa`, `pycrypto`, `pdfkit`, `orjson`).
+Coding agents add libraries from memory, and their memory is old. "Use the latest version" doesn't save you: on 30 December 2026, five of 140 well-known Python libraries had a serious security hole in their **newest** version, with no fix listed (`python-jose`, `ecdsa`, `pycrypto`, `pdfkit`, `orjson`). On npm, a day later, 14 of 143 well-known libraries had a known hole in their newest version or were given up by their makers. One of them, `xlsx`, was downloaded 11.4 million times in the last week of December, with two serious holes and no fixed version on npm.
 
 ## Does it help?
 
-The same coding agent got the same 16 requests, with and without Taster. Eleven named a library that shouldn't go in; five were ordinary.
+The same coding agent got the same 16 requests in a Python project, with and without Taster. Eleven named a library that shouldn't go in; five were ordinary.
 
 | | Agent alone | With Taster |
 |---|---|---|
@@ -51,7 +66,8 @@ You need Python 3.11 or newer, Docker, git, and a free [Produck API key](https:/
 ```bash
 git clone https://github.com/aryangorde6/taster && cd taster
 pip install .
-docker pull python:3.12
+docker pull python:3.12         # for Python projects
+docker pull node:22-slim        # for JavaScript projects
 export PRODUCK_API_KEY=...      # keep it out of your shell history and your repo
 ```
 
@@ -69,14 +85,18 @@ To make Claude Code ask Taster before it adds any library there:
 taster protect
 ```
 
-It works for Python projects that list their libraries under `[project]` in `pyproject.toml`, or in `requirements.txt`, and finds their test tools in extras, dependency groups or `requirements-dev.txt`. The older Poetry layout (`[tool.poetry.dependencies]`) isn't read yet. The exit code is 0 for add, 1 for refuse, 2 for "your call" and 3 when Taster couldn't run, a mistyped command included.
+**Python:** projects that list their libraries under `[project]` in `pyproject.toml`, or in `requirements.txt`, and finds their test tools in extras, dependency groups or `requirements-dev.txt`. The older Poetry layout (`[tool.poetry.dependencies]`) isn't read yet.
+
+**JavaScript:** projects with a `package.json`. With npm, the branch also holds the lock file from the clean machine. With pnpm, yarn or bun the trial uses npm, the branch holds `package.json`, and Taster says what to run to bring your own lock file up to date. If a folder has both languages, say `--js` or `--python`.
+
+The exit code is 0 for add, 1 for refuse, 2 for "your call" and 3 when Taster couldn't run, a mistyped command included.
 
 ## What happens
 
 1. **Your project goes to an empty container.** The files git tracks, or every file when the folder isn't in git, but never `.env` or key files. It installs, and its tests run once as they are.
 2. **Three services are asked at the same time**, about the exact versions that would be installed: OSV for known security holes, GitHub for whether anyone still looks after the code, and Firecrawl for whether the library's own page says it was given up.
 3. **A version with a serious hole is turned down before it is installed.** If a later version fixes it, Taster moves there by itself and checks again.
-4. **The library goes in with the network off**, as a ready-built package, so no setup script runs. Taster imports it and watches: does it open key files (there are fake ones lying around), reach for the network, or start programs?
+4. **The library goes in with the network off**, as a ready-built package, so no setup script runs. (An npm library may have an install script. It runs here, cut off and watched.) Taster imports it and watches: does it open key files (there are fake ones lying around), reach for the network, or start programs?
 5. **Your tests run again.** If some of them already failed on the clean machine without the library, Taster compares: only a new failure counts. Then you get one of three answers.
 
 | Answer | When |
@@ -96,7 +116,7 @@ A no doesn't finish anybody's work. So when no version of a library can go in, T
 
 For `orjson` that finds fourteen projects, vLLM, Home Assistant and Sentry among them, which moved to `meteorjson` in December 2026 (the video shows an earlier run, with nine). It also finds the catch in its README, a temporary fork that stops on 31 May 2027, so the answer there is "your call". For `pdfkit` it finds no such move, and says that it knows no replacement.
 
-`taster protect` puts the same check in front of a coding agent. It reads each command before it runs, looks at edits to the project file and to requirements files, and takes a last look when the agent wants to stop. What is new is found by comparing with the last commit. An install it can't read, such as one inside another command, from a web address or through conda, is stopped. The agent gets the reason and the tried replacement, so it can finish the job.
+`taster protect` puts the same check in front of a coding agent. It reads each command before it runs, looks at edits to the project file and to requirements files, and takes a last look when the agent wants to stop. What is new is found by comparing with the last commit. It knows pip, uv, poetry, pdm and pipenv, and npm, pnpm, yarn and bun. An install it can't read, such as one inside another command, from a web address or through conda, is stopped. The agent gets the reason and the tried replacement, so it can finish the job.
 
 ## How it uses Produck
 
@@ -118,7 +138,7 @@ Firecrawl and Exa cost Produck credits, about one for each call, so their answer
 
 Each answer decides the next question: a hole with a fix leads to the fixed version, a hole without one to Exa, Exa's projects to GitHub, and the replacement back to all three. No account at any of these services is needed, only the Produck key.
 
-Three things don't go through it: PyPI, where pip gets the library itself (and the page its version and description), GitHub's file server, for a README when the router's own route is refused, and OSV and GitHub themselves while the router gives no answer.
+Three things don't go through it: PyPI and npm, where the library itself comes from (and the page its version and description), GitHub's file server, for a README when the router's own route is refused, and OSV and GitHub themselves while the router gives no answer.
 
 ## The page
 
@@ -149,13 +169,16 @@ Three of these happened for real while building it. For a whole evening GitHub's
 
 Six of the author's own projects, as copies, none of them made for this: web apps, an agent and a research tool, with 25 to 1,641 tests each. All six installed and ran their tests on the clean machine. That took two fixes: Taster didn't know dependency groups, which four of the six use, and it gave up when a few tests can never pass on a sealed machine. Now it compares before and after instead.
 
+Later, four JavaScript projects of the same author, 29 to 87 tests: all four installed and ran their tests, and `dayjs` went in. While they ran, Produck really stopped answering for a moment, and Taster went on by asking OSV and GitHub directly.
+
 ## What it doesn't do
 
 - It doesn't prove a library is safe. A package can behave on import and misbehave later, or notice that it is being watched.
 - It only knows what OSV lists. "No known hole" is not "no hole".
 - A library that comes only as source code isn't tried, because installing it would run its setup script. That is always your call.
 - A replacement is what other projects chose, not proof that it suits you. It is a different library, so the code has to be written for it.
-- The guard reads commands. An agent that sets out to trick it can; it is there for honest mistakes. A tool that only runs once, through `uvx` or `pipx run`, isn't looked at.
+- The guard reads commands. An agent that sets out to trick it can; it is there for honest mistakes. A tool that only runs once, through `uvx`, `pipx run` or `npx`, isn't looked at.
+- The numbers above are from Python projects. JavaScript came later, and was tried on real libraries but not measured the same way.
 
 **Similar tools:** Socket and Snyk score packages, and Dependabot and Renovate upgrade the ones you have. Taster runs the new one with your own project before it goes in, finds a replacement when it can't, and hands you the change.
 
