@@ -38,7 +38,9 @@ def body(report: Report, asked: Report | None = None) -> str:
     if len(report.packages) > 1:
         lines += ["", f"<details><summary>All {len(report.packages)} packages that go in</summary>", "", *[f"- `{p.pin}`" for p in report.packages], "", "</details>"]
     services = "OSV, GitHub, Firecrawl and Exa" if asked else "OSV, GitHub and Firecrawl"
-    lines += ["", f"{services} were asked through Produck. What this doesn't show: a package can still misbehave later, when its functions are called."]
+    directly = sorted({c["service"] for c in report.calls if c["tool"] == "direct"})
+    around = f" {' and '.join(directly)} had to be asked directly, because Produck gave no answer." if directly else ""
+    lines += ["", f"{services} were asked through Produck.{around} What this doesn't show: a package can still misbehave later, when its functions are called."]
     return "\n".join(lines) + "\n"
 
 

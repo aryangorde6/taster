@@ -3,6 +3,7 @@ import pytest
 from taster import direct
 from taster.agent import ADD, REFUSE, Taster
 from taster.produck import ProduckServices
+from taster.pull import body
 from taster.services import Refused, ServiceError
 
 from test_agent import FakeMachine
@@ -57,6 +58,7 @@ def test_taster_goes_on_when_produck_is_down(small_project, internet, vulns, ver
     assert report.verdict == verdict
     assert {service for service, *_ in internet[0]} == {"OSV", "GitHub"}
     assert any(f.source == "OSV" and "not through Produck: answered 504" in f.text for f in report.findings)
+    assert "OSV had to be asked directly" in body(report) or "GitHub and OSV had to be asked directly" in body(report)
     if verdict == REFUSE:
         assert "couldn't look for a replacement" in report.instead_note
 
