@@ -148,7 +148,7 @@ Three things don't go through it: PyPI and npm, where the library itself comes f
 
 **We broke it on purpose:** five requests, each with eight kinds of trouble, from a service that is down to the clean machine being killed halfway. In those 40 runs, **0 of 24 requests for a bad library let it in**. When Taster can't know, it asks a person or stops. They were run again after the last big round of fixes, with the same result for the bad ones. An earlier round of 35 found a mistake, now fixed: a killed machine used to be blamed on the library. When Taster learned to go on without Produck, 25 more followed: 0 of 15 let in, and ordinary libraries now go through while Produck is down. The runs are in [`measure/`](measure/README.md#when-things-break-1).
 
-Three of these happened for real while building it. For a whole evening GitHub's usual route answered 403, because its limit is shared by everybody on the router. Later that night our Produck credits ran out in the middle of a test. And twice on 31 December Produck itself gave no answer for about a minute. Taster now does this:
+Three of these happened for real while building it. For a whole evening GitHub's usual route answered 403, because its limit is shared by everybody on the router. Later that night our Produck credits ran out in the middle of a test. And three times on 31 December Produck itself gave no answer for a moment. The third time, Taster already knew what to do, and the run finished. Taster now does this:
 
 | Problem | What Taster does |
 |---|---|
