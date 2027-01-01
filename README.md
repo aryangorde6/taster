@@ -116,7 +116,7 @@ A no doesn't finish anybody's work. So when no version of a library can go in, T
 3. GitHub says who those projects are. At least two known Python projects (100 stars or more) with different owners must have made the same move.
 4. The replacement goes through every check above, in the same clean machine, and its README is read too.
 
-For `orjson` that finds fourteen projects, vLLM, Home Assistant and Sentry among them, which moved to `meteorjson` in December 2026. That count changes as more projects move and the search results change. The video shows an earlier run, with nine. It also finds the catch in its README, a temporary fork that stops on 31 May 2027, so the answer there is "your call". For `pdfkit` it finds no such move, and says that it knows no replacement.
+For `orjson` that finds fourteen projects, vLLM, Home Assistant and Sentry among them, which moved to `meteorjson` in December 2026. That count changes as more projects move and the search results change. It also finds the catch in its README, a temporary fork that stops on 31 May 2027, so the answer there is "your call". For `pdfkit` it finds no such move, and says that it knows no replacement.
 
 ### Check the libraries you already have
 
