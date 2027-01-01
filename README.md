@@ -116,13 +116,15 @@ A no doesn't finish anybody's work. So when no version of a library can go in, T
 3. GitHub says who those projects are. At least two known Python projects (100 stars or more) with different owners must have made the same move.
 4. The replacement goes through every check above, in the same clean machine, and its README is read too.
 
-For `orjson` that finds fourteen projects, vLLM, Home Assistant and Sentry among them, which moved to `meteorjson` in December 2026 (the video shows an earlier run, with nine). It also finds the catch in its README, a temporary fork that stops on 31 May 2027, so the answer there is "your call". For `pdfkit` it finds no such move, and says that it knows no replacement.
+For `orjson` that finds fourteen projects, vLLM, Home Assistant and Sentry among them, which moved to `meteorjson` in December 2026. That count changes as more projects move and the search results change. It also finds the catch in its README, a temporary fork that stops on 31 May 2027, so the answer there is "your call". For `pdfkit` it finds no such move, and says that it knows no replacement.
 
 ### Check the libraries you already have
 
 Run `taster check` in the project or use `taster check --project PATH`. Taster groups problems under the library you chose, even when the problem is in a package it brings along. It suggests an upgrade or a replacement when it has enough information. It leaves the project alone.
 
 Progress goes to stderr and the report goes to stdout. Exit 0 means nothing has to go, though there may be warnings. Exit 1 means at least one library should go. Exit 2 means the check is incomplete. Read the report even then, since it keeps any problems it already found.
+
+On 1 January, the check finished on two Python projects, including one with `-e .` in its requirements. In our JavaScript shop it flagged `request` as deprecated. OSV gave no answer that time, so the command exited with 2. An earlier run on 31 December also caught a critical issue in `form-data@2.3.3`, which `request` brought in.
 
 ### `taster replace`: the bad library you already have
 
@@ -147,7 +149,7 @@ IN   got@16.3.2: node-red/node-red, verdaccio/verdaccio and 2 more made the same
 - The changed project is installed from scratch and tested with the network off. If tests fail or go missing, the agent gets one more try. After that, nothing is handed over.
 - The agent also lists what may behave differently now, and the pull request shows that list. Read it: tests only prove what they cover.
 
-This run took 107 seconds on one small JavaScript shop we wrote. We haven't measured how often replacement works, tried it on a real Python project or opened a pull request with it.
+This run took 107 seconds on 31 December on one small JavaScript shop we wrote. On 1 January we repeated it with a script that supplied the same edits. All eight tests passed before and after both runs. We haven't measured how often replacement works, tried it on a real Python project or opened a pull request with it.
 
 ### `taster protect`: the guard for your coding agent
 
@@ -187,7 +189,7 @@ Three things don't go through it: PyPI and npm, where the library itself comes f
 
 **We broke it on purpose:** five requests, each with eight kinds of trouble, from a service that is down to the clean machine being killed halfway. In those 40 runs, **0 of 24 requests for a bad library let it in**. When Taster can't know, it asks a person or stops. They were run again after the last big round of fixes, with the same result for the bad ones. An earlier round of 35 found a mistake, now fixed: a killed machine used to be blamed on the library. When Taster learned to go on without Produck, 25 more followed: 0 of 15 let in, and ordinary libraries now go through while Produck is down. The runs are in [`measure/`](measure/README.md#when-things-break-1).
 
-Three of these happened for real while building it. For a whole evening GitHub's usual route answered 403, because its limit is shared by everybody on the router. Later that night our Produck credits ran out in the middle of a test. And three times on 31 December Produck itself gave no answer for a moment. The third time, Taster already knew what to do, and the run finished. Taster now does this:
+Three of these happened for real while building it. For a whole evening GitHub's usual route answered 403, because its limit is shared by everybody on the router. Later that night our Produck credits ran out in the middle of a test. On 31 December, Produck itself stopped answering four times. The first two interrupted checks. We added a fallback to OSV and GitHub, and Taster kept going during the next two outages. Here is how it handles each problem.
 
 | Problem | What Taster does |
 |---|---|
@@ -219,7 +221,7 @@ Later, four JavaScript projects of the same author, 29 to 87 tests: all four ins
 - The guard reads commands. An agent that sets out to trick it can; it is there for honest mistakes. A tool that only runs once, through `uvx`, `pipx run`, `npx`, `pnpm dlx` or `bunx`, isn't looked at.
 - The numbers above are from Python projects. JavaScript came later, and was tried on real libraries but not measured the same way.
 
-**Similar tools:** Socket and Snyk score packages, and Dependabot and Renovate upgrade the ones you have. Taster runs the new one with your own project before it goes in, finds a replacement when it can't, and hands you the change.
+**Similar tools** include Socket and Snyk for package checks, Dependabot and Renovate for updates, and the e18e CLI for dependency replacements. Taster runs the new one with your own project before it goes in, finds a replacement when it can't, and hands you the change.
 
 ## Tests
 
