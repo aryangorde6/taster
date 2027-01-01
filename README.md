@@ -4,6 +4,13 @@
 
 **Try it now, nothing to install: [the live page](https://ta-e30563ee40d84562810c938a913c7991.ecs.ap-south-1.on.aws).** Type `orjson` or `python-jose`, or switch to JavaScript and [look at `request`](https://ta-e30563ee40d84562810c938a913c7991.ecs.ap-south-1.on.aws/?library=request&kind=js).
 
+![Taster refuses python-jose, moves mistune to a fixed version, finds PyJWT, and replaces request in a JavaScript shop](docs/taster.gif)
+
+- **Works from start to end.** `taster add` checks a library, tries it with your project and opens [a pull request](https://github.com/aryangorde6/taster-demo/pull/1). `taster replace` does that for a bad one you already have, code included: [the pull request](https://github.com/aryangorde6/taster-demo-js/pull/1).
+- **Four services, one connection.** OSV, GitHub, Firecrawl and Exa, [all through Produck](#how-it-uses-produck). Each answer decides the next question.
+- **Keeps going when things break.** In 40 runs with something [broken on purpose](#when-something-goes-wrong), 0 of 24 requests for a bad library got through.
+- **Measured.** The same coding agent let 10 of 11 bad libraries in alone, and [0 of 11 with Taster](#does-it-help).
+
 Like a king's food taster: it checks the library, runs it on a clean machine next to your project, and then opens a pull request. When it has to say no, it finds out what other projects use instead, and tries that.
 
 ```console
@@ -36,11 +43,52 @@ USE THIS ONE  got: got@16.3.2 went in on a clean machine and all 2 tests still p
   To add: npm install got@^16.3.2
 ```
 
-<sub>Both shortened. Asked for an old version with a hole that was fixed later, it moves to the fixed one by itself: [an example pull request](https://github.com/aryangorde6/taster-demo/pull/1).</sub>
+<sub>Tara and Dev in the picture are made up, what the programs say is real. Both examples above are shortened. Asked for an old version with a hole that was fixed later, it moves to the fixed one by itself: [an example pull request](https://github.com/aryangorde6/taster-demo/pull/1).</sub>
 
 ## Why
 
 Coding agents add libraries from memory, and their memory is old. "Use the latest version" doesn't save you: on 30 December 2026, five of 140 well-known Python libraries had a serious security hole in their **newest** version, with no fix listed (`python-jose`, `ecdsa`, `pycrypto`, `pdfkit`, `orjson`). On npm, a day later, 14 of 143 well-known libraries had a known hole in their newest version or were given up by their makers. One of them, `xlsx`, was downloaded 11.4 million times in the last week of December, with two serious holes and no fixed version on npm.
+
+## How it uses Produck
+
+```mermaid
+flowchart LR
+    A["A library<br>your agent wants"] --> P
+    subgraph P["Produck's MCP router: search + execute"]
+        direction TB
+        O["OSV<br>known security holes"]
+        G["GitHub<br>who looks after it"]
+        F["Firecrawl<br>what its own page says"]
+    end
+    P --> D{"Fit to use?"}
+    D -- "no, but a newer<br>version fixes it" --> A
+    D -- "no" --> E["Exa, then GitHub<br>what did known projects<br>switch to?"]
+    E -- "try that one" --> A
+    D -- "yes" --> T["A clean machine<br>your project and tests,<br>no network, fake keys"]
+    T -- "tests pass" --> R["A pull request<br>with the evidence"]
+    D -- "no clear answer" --> C["Your call,<br>with the reason"]
+    T -- "something is off" --> C
+```
+
+The four services are asked through [Produck's hosted MCP router](https://agentic.tryproduck.com/mcp), with its two tools:
+
+| Tool | What Taster does with it |
+|---|---|
+| `search` | Looks up which routes exist and can be used right now, and picks from those |
+| `execute` | Runs one script per question. The OSV script asks about every package at once, follows OSV's pages, and brings back only the fields that matter |
+
+| Service | Question | Route |
+|---|---|---|
+| OSV | Which known holes does this exact version have, and where are they fixed? | `osv:post:/v1/query` |
+| GitHub | Does anyone look after it? Who are the projects that moved away? | `github:get:/repos/{owner}/{repo}`, `github:get:/search/repositories` |
+| Firecrawl | Does its own page say it was given up? | `firecrawl:post:/scrape` |
+| Exa | Which projects replaced it, and with what? | `exa:post:/search` |
+
+Firecrawl and Exa cost Produck credits, about one for each call, so their answers are kept for a day. Checking a library costs one or two. A refused one costs about ten, because the search for a replacement is wide.
+
+Each answer decides the next question: a hole with a fix leads to the fixed version, a hole without one to Exa, Exa's projects to GitHub, and the replacement back to all three. No account at any of these services is needed, only the Produck key.
+
+Three things don't go through it: PyPI and npm, where the library itself comes from (and the page its version and description), GitHub's file server, for a README when the router's own route is refused, and OSV and GitHub themselves while the router gives no answer.
 
 ## Does it help?
 
@@ -149,7 +197,7 @@ IN   got@16.3.2: node-red/node-red, verdaccio/verdaccio and 2 more made the same
 - The changed project is installed from scratch and tested with the network off. If tests fail or go missing, the agent gets one more try. After that, nothing is handed over.
 - The agent also lists what may behave differently now, and the pull request shows that list. Read it: tests only prove what they cover.
 
-This run took 107 seconds on 31 December on one small JavaScript shop we wrote. On 1 January we repeated it with a script that supplied the same edits. All eight tests passed before and after both runs. We haven't measured how often replacement works, tried it on a real Python project or opened a pull request with it.
+This run took 107 seconds on 31 December, on one small JavaScript shop we wrote. On 1 January a new run on the same shop opened [this pull request](https://github.com/aryangorde6/taster-demo-js/pull/1), with the agent's notes on what may behave differently. All eight tests passed before and after, both times. We haven't measured how often replacement works or tried it on a real Python project.
 
 ### `taster protect`: the guard for your coding agent
 
@@ -158,28 +206,6 @@ This run took 107 seconds on 31 December on one small JavaScript shop we wrote. 
 For Codex, first commit the project files. Run `taster protect --codex` in the project, then open `/hooks` to review and trust the commands in `.codex/hooks.json`. The app needs to be able to run `taster` and use your Produck key. Keep the key out of the hooks file.
 
 The guard for Codex is tested with made-up events, not in a live session.
-
-## How it uses Produck
-
-The four services are asked through [Produck's hosted MCP router](https://agentic.tryproduck.com/mcp), with its two tools:
-
-| Tool | What Taster does with it |
-|---|---|
-| `search` | Looks up which routes exist and can be used right now, and picks from those |
-| `execute` | Runs one script per question. The OSV script asks about every package at once, follows OSV's pages, and brings back only the fields that matter |
-
-| Service | Question | Route |
-|---|---|---|
-| OSV | Which known holes does this exact version have, and where are they fixed? | `osv:post:/v1/query` |
-| GitHub | Does anyone look after it? Who are the projects that moved away? | `github:get:/repos/{owner}/{repo}`, `github:get:/search/repositories` |
-| Firecrawl | Does its own page say it was given up? | `firecrawl:post:/scrape` |
-| Exa | Which projects replaced it, and with what? | `exa:post:/search` |
-
-Firecrawl and Exa cost Produck credits, about one for each call, so their answers are kept for a day. Checking a library costs one or two. A refused one costs about ten, because the search for a replacement is wide.
-
-Each answer decides the next question: a hole with a fix leads to the fixed version, a hole without one to Exa, Exa's projects to GitHub, and the replacement back to all three. No account at any of these services is needed, only the Produck key.
-
-Three things don't go through it: PyPI and npm, where the library itself comes from (and the page its version and description), GitHub's file server, for a README when the router's own route is refused, and OSV and GitHub themselves while the router gives no answer.
 
 ## The page
 
