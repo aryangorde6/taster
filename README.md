@@ -51,24 +51,7 @@ Coding agents add libraries from memory, and their memory is old. "Use the lates
 
 ## How it uses Produck
 
-```mermaid
-flowchart LR
-    A["A library<br>your agent wants"] --> P
-    subgraph P["Produck's MCP router: search + execute"]
-        direction TB
-        O["OSV<br>known security holes"]
-        G["GitHub<br>who looks after it"]
-        F["Firecrawl<br>what its own page says"]
-    end
-    P --> D{"Fit to use?"}
-    D -- "no, but a newer<br>version fixes it" --> A
-    D -- "no" --> E["Exa, then GitHub<br>what did known projects<br>switch to?"]
-    E -- "try that one" --> A
-    D -- "yes" --> T["A clean machine<br>your project and tests,<br>no network, fake keys"]
-    T -- "tests pass" --> R["A pull request<br>with the evidence"]
-    D -- "no clear answer" --> C["Your call,<br>with the reason"]
-    T -- "something is off" --> C
-```
+![A library goes through Produck's MCP router to OSV, GitHub and Firecrawl. Nothing serious: a clean machine, then a pull request. No clear answer: your call. A serious hole: the fixed version, or what Exa finds that known projects use instead, goes through the same checks](docs/how-it-works.png)
 
 The four services are asked through [Produck's hosted MCP router](https://agentic.tryproduck.com/mcp), with its two tools:
 
